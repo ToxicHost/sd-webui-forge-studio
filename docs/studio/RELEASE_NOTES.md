@@ -3,6 +3,20 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio is in public beta on Windows/NVIDIA.
 
+## 0.9.21: Your installed fonts in the Text tool — 2026-11-28
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and run Start-Studio.bat again. Nothing new is installed.
+
+- **The Canvas Text tool lists the fonts installed on your PC.** Before, its
+  menu had nine fixed fonts. Now it shows every font in Windows' Fonts folder
+  and the fonts installed just for your account, and Studio loads the font's
+  own file, so the text draws in that font in any browser. To add a font,
+  install it in Windows as usual; it appears the next time you open the Text
+  tool. The last font you used is picked for you next time.
+- **Mac (not yet supported):** a job that would push the Mac into heavy swap
+  is now stopped with a message instead of freezing the machine.
+
 ## 0.9.20: Updates no longer stop over files you changed — 2026-11-13
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,

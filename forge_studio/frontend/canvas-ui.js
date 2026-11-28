@@ -3073,6 +3073,77 @@ function showSaveMenu(anchor) {
 // ========================================================================
 // TEXT TOOL OVERLAY
 // ========================================================================
+// SF1. The fonts installed on this PC. A page cannot list them (browsers hide
+// the set), so Studio's server reads the font folders and serves each face by
+// an opaque id. These nine are the list when the server finds nothing or the
+// request fails, as they were the whole list before.
+const _TEXT_FONT_FALLBACK = ["Arial", "Georgia", "Courier New", "Impact", "Verdana",
+    "Times New Roman", "Comic Sans MS", "Trebuchet MS", "Playfair Display"];
+const _TEXT_FONT_KEY = "studioTextFont";
+let _textFontsRequest = null;          // Promise<Map<family, faces[]>>
+const _textFontFaces = new Map();      // family -> Promise of its faces loading
+
+// `fresh` asks the server again: it rescans when a font folder changed, so a
+// font installed while Studio is open appears the next time the box opens.
+function _textFonts(fresh) {
+    if (!_textFontsRequest || fresh) {
+        const base = (window.API && window.API.base) || "";
+        _textFontsRequest = fetch(base + "/studio/fonts")
+            .then(r => (r.ok ? r.json() : null))
+            .then(reply => {
+                const families = new Map();
+                for (const row of (reply && Array.isArray(reply.families)) ? reply.families : []) {
+                    if (row && typeof row.family === "string" && row.family) {
+                        families.set(row.family, Array.isArray(row.faces) ? row.faces : []);
+                    }
+                }
+                // Playfair Display ships with Studio (app.css), installed or not.
+                if (families.size && !families.has("Playfair Display")) families.set("Playfair Display", []);
+                if (!families.size) _textFontsRequest = null;   // ask again next time
+                return families;
+            })
+            .catch(() => { _textFontsRequest = null; return new Map(); });
+    }
+    return _textFontsRequest;
+}
+
+// Register a family's served faces once, so the face that draws is the
+// installed file itself rather than a browser fallback. A family with no
+// served faces (a collection, or Playfair) is drawn by name, as before.
+function _ensureTextFontFaces(family, faces) {
+    if (!faces || !faces.length || typeof FontFace === "undefined") return Promise.resolve();
+    if (!_textFontFaces.has(family)) {
+        const base = (window.API && window.API.base) || "";
+        const loading = faces.map(face => {
+            try {
+                const ff = new FontFace(family, `url("${base}/studio/font?id=${encodeURIComponent(face.id)}")`,
+                    { weight: String(face.weight || "400"), style: face.style === "italic" ? "italic" : "normal" });
+                document.fonts.add(ff);
+                return ff.load().catch(() => null);
+            } catch (_) { return Promise.resolve(null); }
+        });
+        _textFontFaces.set(family, Promise.all(loading));
+    }
+    return _textFontFaces.get(family);
+}
+
+function _fillTextFontSelect(select, families) {
+    let saved = "";
+    try { saved = localStorage.getItem(_TEXT_FONT_KEY) || ""; } catch (_) {}
+    const names = families.size ? [...families.keys()] : _TEXT_FONT_FALLBACK;
+    const current = select.value;
+    select.textContent = "";
+    for (const name of names) {
+        const option = document.createElement("option");
+        option.value = name; option.textContent = name;
+        select.appendChild(option);
+    }
+    // The owner's own pick wins if they changed the menu before the list arrived.
+    const want = select.dataset.touched && names.includes(current) ? current
+        : names.includes(saved) ? saved : (names.includes("Arial") ? "Arial" : names[0]);
+    if (want) select.value = want;
+}
+
 function _showTextOverlay(p, e) {
     // Remove existing overlay
     let overlay = document.getElementById("textOverlay");
@@ -3084,12 +3155,7 @@ function _showTextOverlay(p, e) {
 
     overlay.innerHTML = `
         <div style="display:flex;gap:4px;align-items:center;">
-            <select id="textFont" style="flex:1;background:var(--bg-raised);color:var(--text-1);border:1px solid var(--border);border-radius:4px;padding:3px 6px;font-size:11px;">
-                <option>Arial</option><option>Georgia</option><option>Courier New</option>
-                <option>Impact</option><option>Verdana</option><option>Times New Roman</option>
-                <option>Comic Sans MS</option><option>Trebuchet MS</option>
-                <option>Playfair Display</option>
-            </select>
+            <select id="textFont" style="flex:1;min-width:0;max-width:170px;background:var(--bg-raised);color:var(--text-1);border:1px solid var(--border);border-radius:4px;padding:3px 6px;font-size:11px;"></select>
             <input id="textSize" type="number" min="8" max="500" value="48" style="width:50px;background:var(--bg-raised);color:var(--text-1);border:1px solid var(--border);border-radius:4px;padding:3px 6px;font-size:11px;">
             <label style="font-size:10px;color:var(--text-3);display:flex;align-items:center;gap:2px;cursor:pointer;">
                 <input id="textBold" type="checkbox"> <strong>B</strong>
@@ -3121,6 +3187,18 @@ function _showTextOverlay(p, e) {
     const textInput = document.getElementById("textInput");
     if (textInput) textInput.focus();
 
+    // SF1. The fallback list at once, the installed fonts when they arrive.
+    const fontSelect = document.getElementById("textFont");
+    let fontFamilies = new Map();
+    if (fontSelect) {
+        _fillTextFontSelect(fontSelect, fontFamilies);
+        fontSelect.addEventListener("change", () => { fontSelect.dataset.touched = "1"; });
+        _textFonts(true).then(families => {
+            fontFamilies = families;
+            if (fontSelect.isConnected && families.size) _fillTextFontSelect(fontSelect, families);
+        });
+    }
+
     const textPos = { x: p.x, y: p.y };
 
     async function commitText() {
@@ -3132,7 +3210,12 @@ function _showTextOverlay(p, e) {
         const italic = document.getElementById("textItalic")?.checked;
         overlay.remove();
 
+        try { localStorage.setItem(_TEXT_FONT_KEY, font); } catch (_) {}
+
         const style = `${italic ? "italic " : ""}${bold ? "bold " : ""}${size}px "${font}"`;
+
+        // SF1: an installed font's own file, registered before it is used.
+        try { await _ensureTextFontFaces(font, fontFamilies.get(font)); } catch (_) {}
 
         // Bundled / web-font families (e.g. Playfair Display) may not be
         // loaded yet the first time they're used — canvas fillText would

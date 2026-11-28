@@ -624,12 +624,26 @@ chosen on 28, and Workshop's block weights name B00-B27.
     passes); fp16 becomes bf16 or fp32;
   - an OOM recognised by message no longer calls `torch.cuda.synchronize()`,
     so Neo's tiled-VAE retry runs and the real error survives.
+- **MAC2 additions (2026-11-13), same install, MPS only:**
+  - `backend/operations.py` module global `scaled_dot_product_attention`
+    (looked up at call time by `attention_pytorch` and `pytorch_attention_vae`):
+    on a Metal tensor, queries run in chunks holding at most 512 MiB of fp32
+    scores (exact: softmax is per query row), and fp16 is computed in fp32
+    where Neo's `force_upcast_attention_dtype` says so (macOS 14.5+), which
+    Neo's own `get_attn_precision` never applies. Causal, dropout and
+    positional-argument calls pass through.
+  - `backend/patcher/vae.py` class `VAE` methods `decode` / `encode`: when
+    Neo's own estimate (`memory_used_decode` / `memory_used_encode`) exceeds
+    Neo's free memory less 2 GiB, Neo's `decode_tiled` / `encode_tiled` run up
+    front instead of after an out-of-memory error Metal raises too late.
 - **Feature flag:** the device. There is no other switch.
 - **Failure mode:** `install()` never raises; a missing name (upstream rename)
   leaves the backend unwrapped and logs "Apple GPU adapter not installed".
 - **Tests:** `tests/studio_alpha/test_mac1_mps_device.py` (faked engine,
-  real safetensors fp8 file, and source pins for every Neo line relied on).
-- **Source review:** `Evidence/source-review/MAC1-mps-device.md`.
+  real safetensors fp8 file, and source pins for every Neo line relied on);
+  `tests/studio_alpha/test_mac2_memory_safeguards.py` (MAC2).
+- **Source review:** `Evidence/source-review/MAC1-mps-device.md`,
+  `Evidence/source-review/MAC2-mac-memory-safeguards.md`.
 - **Upstream conflict likelihood:** **Low for merges** (no file is edited),
   **medium for drift** (a rename disables it, loudly).
 - **Removal criteria:** Neo upcasts fp8 for devices without fp8 and guards

@@ -4768,6 +4768,22 @@ class _StudioRequestHandler(BaseHTTPRequestHandler):
                     return
                 self._send_result_bytes(found[1], found[0])
                 return
+            # SF1. The PC's installed fonts for the Canvas Text tool, and a
+            # face's file by the opaque id the scan minted -- never a path.
+            if path in ("/studio/fonts", "/studio/font"):
+                from forge_studio.system_fonts import default_catalogue
+
+                fonts = getattr(self.server, "system_fonts", None) or default_catalogue()
+                if path == "/studio/fonts":
+                    self._send_json(HTTPStatus.OK, {"families": fonts.families()})
+                    return
+                query = parse_qs(urlsplit(self.path).query)
+                found = fonts.read((query.get("id") or [""])[0])
+                if found is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+                    return
+                self._send_result_bytes(found[1], found[0])
+                return
             # OF1. The trusted save folders, the Extension's shape
             # (`studio_api.py:5308-5310`). Settings shows these paths by
             # design; the routes that take one are strict-origin below.

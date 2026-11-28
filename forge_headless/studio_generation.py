@@ -1514,6 +1514,7 @@ class HeadlessGenerationSession:
                 record.finished = True
                 return
             record.started = True
+            guard = self._start_memory_guard(record)
             try:
                 record.outcome = self._gateway.submit(
                     record.headless_request,
@@ -1549,6 +1550,14 @@ class HeadlessGenerationSession:
                 if not progress.terminal:
                     progress.mark_failed(type(exc).__name__)
             finally:
+                if guard is not None:
+                    guard.stop()
+                    if guard.tripped:
+                        # MAC2. The job stopped because the Mac ran out of
+                        # memory, not because anyone pressed Cancel: say so.
+                        record.failure = StructuredError(
+                            code=GENERATION_FAILED, message=guard.message[:200])
+                        record.progress_view.mark_failed(guard.message)
                 record.finished = True
                 # "In flight" has to mean in flight. This was SET at submit and
                 # never cleared, so it named the last job ever submitted, for
@@ -1565,6 +1574,38 @@ class HeadlessGenerationSession:
                         self._in_flight_job_id = None
 
         return run
+
+    #: Overridable in tests; production asks Neo's memory manager and builds
+    #: a real `MemoryGuard` around the job's stop callback.
+    memory_guard_enabled: Callable[[], bool] | None = None
+    memory_guard_factory: Callable[[Callable[[str], None]], Any] | None = None
+
+    def _start_memory_guard(self, record: _JobRecord) -> Any:
+        """MAC2. On Apple's GPU, watch this job's memory; elsewhere, nothing.
+
+        A soft stop is a Cancel that carries its reason: the flag first, so
+        the sampler sees it at its next step, then the failure, so the page
+        shows the sentence instead of "Cancelled". Never raises into the job.
+        """
+
+        try:
+            from .mac_memory_guard import MemoryGuard, enabled_here
+
+            enabled = self.memory_guard_enabled or enabled_here
+            if not enabled():
+                return None
+
+            def stop_job(message: str) -> None:
+                self._adopt_if_available(record)
+                progress = record.progress_view
+                progress.request_cancellation()
+                progress.mark_failed(message)
+
+            if self.memory_guard_factory is not None:
+                return self.memory_guard_factory(stop_job)
+            return MemoryGuard(stop_job).start()
+        except Exception:  # noqa: BLE001 - no guard is the pre-MAC2 behaviour
+            return None
 
     def preview_frame(self, job_id: str) -> tuple[int, str | None]:
         """The latest decoded preview frame for one job, and its id.

@@ -177,8 +177,159 @@ def metal_discard_async_error(torch: Any) -> Callable[[], None]:
     return discard_cuda_async_error
 
 
+# -- MAC2: bounded attention and VAE tiling chosen up front ------------------
+#
+# Every memory fallback Neo has is triggered by an out-of-memory EXCEPTION.
+# On a Mac, Metal swaps long before it raises one, so none of them fire and
+# the machine thrashes instead (the first real Mac run: 47 GB on a 24 GB Mac).
+# These two wrappers move the decision before the allocation. Record:
+# Evidence/source-review/MAC2-mac-memory-safeguards.md.
+
+#: Most fp32 attention scores one SDPA call may hold on a Mac. 512 MiB keeps a
+#: 1536² SDXL layer to ~14 chunks and the VAE's single-head mid-block to ~40.
+ATTENTION_SCORE_BUDGET = 512 * 1024 * 1024
+
+#: Memory left to macOS and everything else when deciding a VAE fits.
+VAE_FREE_MARGIN = int(2.0 * 1024 ** 3)
+
+
+def chunked_attention(sdpa: Callable[..., Any], q: Any, k: Any, v: Any,
+                      attn_mask: Any = None, *, budget: int, upcast_to: Any = None,
+                      **kwargs: Any) -> Any:
+    """`sdpa(q, k, v)` over slices of the query rows, each within `budget`.
+
+    Exact: softmax runs along the key axis, so every query row's output depends
+    on that row alone. `q` is (..., Lq, D); `attn_mask`, if any, broadcasts to
+    (..., Lq, Lk) and is sliced along its query axis only when it has one.
+    `upcast_to` computes in that dtype and returns the input dtype.
+    """
+
+    out_dtype = q.dtype
+    if upcast_to is not None and q.dtype != upcast_to:
+        q, k, v = q.to(upcast_to), k.to(upcast_to), v.to(upcast_to)
+        if attn_mask is not None and attn_mask.is_floating_point():
+            attn_mask = attn_mask.to(upcast_to)
+    lq, lk = int(q.shape[-2]), int(k.shape[-2])
+    rows_elsewhere = 1
+    for size in q.shape[:-2]:
+        rows_elsewhere *= int(size)
+    per_row = max(1, rows_elsewhere * lk * 4)  # scores held as fp32
+    step = max(1, min(lq, budget // per_row))
+    if step >= lq:
+        out = sdpa(q, k, v, attn_mask=attn_mask, **kwargs)
+        return out.to(out_dtype) if out.dtype != out_dtype else out
+    mask_rows = attn_mask is not None and attn_mask.dim() >= 2 and int(attn_mask.shape[-2]) == lq
+    pieces = []
+    for start in range(0, lq, step):
+        end = min(lq, start + step)
+        mask = attn_mask[..., start:end, :] if mask_rows else attn_mask
+        pieces.append(sdpa(q[..., start:end, :], k, v, attn_mask=mask, **kwargs).to(out_dtype))
+    import torch  # noqa: PLC0415 - only reached with real tensors
+
+    return torch.cat(pieces, dim=-2)
+
+
+def wrap_sdpa(original: Callable[..., Any], memory_management: Any,
+              torch: Any, budget: int = ATTENTION_SCORE_BUDGET, *,
+              device_type: str = "mps") -> Callable[..., Any]:
+    """`backend.operations.scaled_dot_product_attention`, bounded on Metal.
+
+    `device_type` exists so tests can drive the bounded path with CPU tensors.
+    """
+
+    if getattr(original, _WRAPPED, False):
+        return original
+
+    def upcast_for(dtype: Any) -> Any:
+        try:
+            return memory_management.force_upcast_attention_dtype().get(dtype)
+        except Exception:  # noqa: BLE001 - no upcast is Neo's default
+            return None
+
+    def scaled_dot_product_attention(q: Any, k: Any, v: Any, *args: Any, **kwargs: Any) -> Any:
+        device = getattr(q, "device", None)
+        if (getattr(device, "type", "") != device_type or args or kwargs.get("is_causal")
+                or float(kwargs.get("dropout_p", 0.0) or 0.0) != 0.0):
+            return original(q, k, v, *args, **kwargs)
+        mask = kwargs.pop("attn_mask", None)
+        kwargs.pop("dropout_p", None)
+        kwargs.pop("is_causal", None)
+        return chunked_attention(original, q, k, v, mask, budget=budget,
+                                 upcast_to=upcast_for(q.dtype), **kwargs)
+
+    setattr(scaled_dot_product_attention, _WRAPPED, True)
+    scaled_dot_product_attention.__wrapped__ = original  # type: ignore[attr-defined]
+    return scaled_dot_product_attention
+
+
+def _free_for_vae(memory_management: Any, device: Any) -> int:
+    """What the VAE may use: Neo's own free-memory figure, less a margin."""
+
+    try:
+        free = int(memory_management.get_free_memory(device))
+    except Exception:  # noqa: BLE001 - unknown means "do as Neo does"
+        return -1
+    return max(0, free - VAE_FREE_MARGIN)
+
+
+def _encode_shape(vae: Any, pixel_samples: Any) -> tuple[int, ...]:
+    """The shape Neo's `VAE.encode` hands its estimate (`vae.py:258-262`)."""
+
+    shape = list(pixel_samples.shape)
+    shape = shape[:1] + shape[-1:] + shape[1:-1]  # movedim(-1, 1)
+    if getattr(vae, "is_wan", False) and len(shape) < 5:
+        shape = [1, shape[1], shape[0]] + shape[2:]  # movedim(1, 0).unsqueeze(0)
+    return tuple(shape)
+
+
+def wrap_vae_methods(vae_class: Any, memory_management: Any) -> bool:
+    """Tile `VAE.decode`/`encode` up front on Metal when Neo's estimate won't fit."""
+
+    decode, encode = vae_class.decode, vae_class.encode
+    if getattr(decode, _WRAPPED, False):
+        return False
+
+    def too_big(vae: Any, needed: int, what: str) -> bool:
+        free = _free_for_vae(memory_management, vae.device)
+        if free < 0 or needed <= free:
+            return False
+        LOG.warning("Apple GPU: the VAE %s needs about %.1f GB and %.1f GB is free; "
+                    "using tiled %s so the Mac does not run out of memory.",
+                    what, needed / 1024 ** 3, free / 1024 ** 3, what)
+        return True
+
+    def tiled_decode(self: Any, samples_in: Any) -> Any:
+        if not getattr(memory_management, "VAE_ALWAYS_TILED", False):
+            try:
+                needed = int(self.memory_used_decode(samples_in.shape, self.vae_dtype))
+            except Exception:  # noqa: BLE001
+                needed = 0
+            if too_big(self, needed, "decode"):
+                return self.decode_tiled(samples_in).to(self.output_device)
+        return decode(self, samples_in)
+
+    def tiled_encode(self: Any, pixel_samples: Any) -> Any:
+        if not getattr(memory_management, "VAE_ALWAYS_TILED", False):
+            try:
+                needed = int(self.memory_used_encode(_encode_shape(self, pixel_samples),
+                                                     self.vae_dtype))
+            except Exception:  # noqa: BLE001
+                needed = 0
+            if too_big(self, needed, "encode"):
+                return self.encode_tiled(pixel_samples)
+        return encode(self, pixel_samples)
+
+    for wrapper, original in ((tiled_decode, decode), (tiled_encode, encode)):
+        setattr(wrapper, _WRAPPED, True)
+        wrapper.__wrapped__ = original  # type: ignore[attr-defined]
+    vae_class.decode = tiled_decode
+    vae_class.encode = tiled_encode
+    return True
+
+
 def install(memory_management: Any = None, loader: Any = None,
-            torch: Any = None) -> dict[str, Any]:
+            torch: Any = None, operations: Any = None,
+            vae_class: Any = None) -> dict[str, Any]:
     """Install on MPS only. Never raises; returns what it did."""
 
     STATE.clear()
@@ -205,6 +356,14 @@ def install(memory_management: Any = None, loader: Any = None,
             memory_management.vae_dtype, memory_management, torch)
         if not getattr(memory_management.discard_cuda_async_error, _WRAPPED, False):
             memory_management.discard_cuda_async_error = metal_discard_async_error(torch)
+        # MAC2: attention in bounded chunks, VAE tiled before it can swap.
+        if operations is None:
+            import backend.operations as operations  # noqa: PLC0415
+        if vae_class is None:
+            from backend.patcher.vae import VAE as vae_class  # noqa: PLC0415
+        operations.scaled_dot_product_attention = wrap_sdpa(
+            operations.scaled_dot_product_attention, memory_management, torch)
+        wrap_vae_methods(vae_class, memory_management)
         target = upcast_target(memory_management, torch)
     except Exception as exc:  # noqa: BLE001 - startup reports, never dies
         STATE.update(installed=False, reason=f"failed: {type(exc).__name__}: {exc}"[:200])
@@ -216,6 +375,11 @@ def install(memory_management: Any = None, loader: Any = None,
 
 
 __all__ = (
+    "ATTENTION_SCORE_BUDGET",
+    "VAE_FREE_MARGIN",
+    "chunked_attention",
+    "wrap_sdpa",
+    "wrap_vae_methods",
     "FLOAT8_NAMES",
     "QUANTIZED_FP8_MESSAGE",
     "STATE",
