@@ -54,7 +54,9 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -89,6 +91,26 @@ MINGIT_SHA256 = "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdaf
 _DOWNLOAD_TIMEOUT = 300
 #: How far back `main` is fetched, in steps, looking for the ZIP's commit.
 _DEEPEN_STEP, _DEEPEN_TIMES = 25, 8
+
+
+def _remove_tree(path: Path) -> None:
+    """Delete a folder Git wrote. Git marks its pack files read-only on
+    Windows, and a plain `rmtree` gives up on them, leaving a `.git` that Git
+    can no longer read (found on a real GitHub ZIP, 2026-11-29)."""
+
+    def writable(func: Callable[..., Any], target: str, _error: Any) -> None:
+        try:
+            os.chmod(target, stat.S_IWRITE)
+            func(target)
+        except OSError:
+            pass
+
+    if not path.exists():
+        return
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=writable)
+    else:  # pragma: no cover - Studio runs 3.11 to 3.13
+        shutil.rmtree(path, onerror=writable)
 
 
 def _download(url: str, target: Path) -> None:
@@ -180,8 +202,7 @@ class UpdateService:
             if digest != MINGIT_SHA256:
                 raise _Refusal("The Git download didn't match its checksum, so Studio didn't use "
                                "it. Try again later.", detail=f"sha256 {digest}")
-            if folder.exists():
-                shutil.rmtree(folder)
+            _remove_tree(folder)
             with zipfile.ZipFile(archive) as bundle:
                 bundle.extractall(folder)
         except _Refusal:
@@ -230,7 +251,10 @@ class UpdateService:
                 step("fetch", "--quiet", f"--deepen={_DEEPEN_STEP}", "origin", _RELEASE_BRANCH,
                      timeout=_FETCH_TIMEOUT)
             if not found:
-                step("fetch", "--quiet", "--unshallow", "origin", _RELEASE_BRANCH, timeout=_FETCH_TIMEOUT)
+                # The rest of the history, unless there is none left to fetch
+                # (Git refuses --unshallow on a complete repository).
+                if self._git("rev-parse", "--is-shallow-repository")[1] == "true":
+                    step("fetch", "--quiet", "--unshallow", "origin", _RELEASE_BRANCH, timeout=_FETCH_TIMEOUT)
                 if self._git("merge-base", "--is-ancestor", stamp, tracking)[0] != 0:
                     raise _Refusal("This ZIP isn't from Studio's release branch, so it can't "
                                    "update itself. Download Studio again from GitHub.")
@@ -238,10 +262,15 @@ class UpdateService:
             step("branch", f"--set-upstream-to=origin/{_RELEASE_BRANCH}", _RELEASE_BRANCH)
             # Index from the ZIP's commit; the files on disk stay exactly as they are.
             step("reset", "--quiet")
-            # The stamp itself goes back to the placeholder Git holds.
-            step("checkout", "--", STAMP_FILE)
+            # The stamp itself goes back to the placeholder Git holds. A commit
+            # from before the stamp existed has none: the leftover file goes,
+            # or it would block the update that brings the real one.
+            if self._git("ls-files", "--error-unmatch", STAMP_FILE)[0] == 0:
+                step("checkout", "--", STAMP_FILE)
+            else:
+                (self._root / STAMP_FILE).unlink(missing_ok=True)
         except _Refusal:
-            shutil.rmtree(self._root / ".git", ignore_errors=True)
+            _remove_tree(self._root / ".git")
             raise
         logger.info("UPDATE this ZIP copy now follows origin/%s at %s", _RELEASE_BRANCH, stamp[:8])
 

@@ -3,6 +3,19 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio is in public beta on Windows/NVIDIA.
 
+## 0.9.24: ZIP update fixes — 2026-11-29
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and run Start-Studio.bat again. Nothing new is installed.
+
+Fixes to 0.9.23's updates for ZIP copies, found by testing GitHub's real ZIP
+right after release. A ZIP copy that was up to date already worked.
+
+- If preparing a ZIP copy for updates failed partway (for example, the
+  connection dropped), it could leave the copy unable to try again. It now
+  cleans up fully, and the next Check for Updates starts fresh.
+- Two rarer cases that stopped a ZIP copy from being prepared are fixed.
+
 ## 0.9.23: A ZIP download updates too — 2026-11-29
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
