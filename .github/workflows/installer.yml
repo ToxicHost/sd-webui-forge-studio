@@ -1,0 +1,104 @@
+# Builds Forge-Studio-Setup.exe and tests it on a fresh Windows machine.
+# The runner has no NVIDIA GPU, so the test stops at "Studio's server starts";
+# everything before that (Python, Git, Studio, the first-start setup) is real.
+#
+# Ways in:
+#   - a push to main or installer-ci that touches the installer or what it
+#     runs: built and tested, kept as a workflow artifact.
+#   - a tag installer-v<N>: built for main, tested, and only if every check
+#     passes, published as the GitHub Release "Forge Studio Setup" and marked
+#     latest, so releases/latest/download/Forge-Studio-Setup.exe is always it.
+name: Installer
+
+on:
+  push:
+    branches: [main, installer-ci]
+    tags: ["installer-v*"]
+    paths:
+      - "packaging/windows/installer/**"
+      - "Start-Studio.bat"
+      - "scripts/bootstrap_environment.py"
+      - "requirements.txt"
+      - ".github/workflows/installer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      # The branch the installer fetches: main for a release tag.
+      STUDIO_BRANCH: ${{ startsWith(github.ref, 'refs/tags/') && 'main' || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue)) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Build Forge-Studio-Setup.exe
+        shell: pwsh
+        run: |
+          $iscc = (Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "${env:ProgramFiles}\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $iscc) { Write-Host "::error title=Build::ISCC.exe not found"; exit 1 }
+          Write-Host "Compiler: $iscc"
+          $out = & $iscc "/DBranch=$env:STUDIO_BRANCH" packaging\windows\installer\forge-studio-setup.iss 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host $_ }
+          if ($code) {
+            # Annotations: readable on the run's page without opening the log.
+            $out | Select-Object -Last 8 | ForEach-Object { Write-Host "::error title=ISCC::$_" }
+            exit $code
+          }
+          Get-FileHash packaging\windows\installer\Output\Forge-Studio-Setup.exe -Algorithm SHA256 | Format-List
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Forge-Studio-Setup
+          path: packaging/windows/installer/Output/Forge-Studio-Setup.exe
+          if-no-files-found: error
+
+      - name: Test on a clean machine
+        shell: pwsh
+        run: packaging\windows\installer\ci_clean_machine.ps1 -Setup packaging\windows\installer\Output\Forge-Studio-Setup.exe -Branch "$env:STUDIO_BRANCH"
+
+  publish:
+    needs: build-and-test
+    if: startsWith(github.ref, 'refs/tags/installer-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Forge-Studio-Setup
+
+      - name: Publish the Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha=$(sha256sum Forge-Studio-Setup.exe | cut -d' ' -f1)
+          cat > notes.md <<EOF
+          The Forge Studio installer for Windows with an NVIDIA GPU. No admin rights needed.
+
+          It installs Python 3.13 for your account if you don't have a supported one, fetches Studio with its own copy of Git, sets up Studio's Python packages (about 3 GB, Torch included) and makes Start-menu and desktop shortcuts. Studio then opens in your browser.
+
+          Windows may show "Windows protected your PC" because the installer isn't signed: click **More info**, then **Run anyway**.
+
+          Updates happen inside Studio: Settings > About > Check for Updates.
+
+          SHA-256: \`$sha\`
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Forge-Studio-Setup.exe --clobber
+          else
+            gh release create "$TAG" Forge-Studio-Setup.exe --title "Forge Studio Setup ($TAG)" --notes-file notes.md --latest
+          fi

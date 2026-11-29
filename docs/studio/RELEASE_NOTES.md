@@ -3,6 +3,24 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio is in public beta on Windows/NVIDIA.
 
+## 0.9.22: An installer — 2026-11-29
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and run Start-Studio.bat again. Nothing new is installed.
+
+- **Forge-Studio-Setup.exe.** New testers can now
+  [download one installer](https://github.com/ToxicHost/sd-webui-forge-studio/releases/latest/download/Forge-Studio-Setup.exe)
+  instead of installing Git and Python and typing commands. It needs no admin
+  rights. It installs Python 3.13 for your account if needed, Studio with its
+  own copy of Git, Studio's Python packages and helper models, and Start-menu
+  and desktop shortcuts. Updates work exactly as before. Each installer
+  release is built and tested on a fresh Windows machine before it is
+  published. Windows may warn that it isn't signed: click **More info**, then
+  **Run anyway**.
+- **Start-Studio.bat** now also finds a Python installed just for your
+  account, and uses the installer's copy of Git when there is one. Nothing
+  changes for an existing Git install.
+
 ## 0.9.21: Your installed fonts in the Text tool — 2026-11-28
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,

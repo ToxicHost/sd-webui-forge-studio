@@ -5,6 +5,8 @@ set "PYLAUNCHER_ALWAYS_INSTALL="
 set "PYTHON_MANAGER_AUTOMATIC_INSTALL=false"
 title Forge Studio
 cd /d "%~dp0"
+:: Forge-Studio-Setup.exe keeps Studio's own Git here; updates use it.
+if exist "%~dp0.installer\git\cmd\git.exe" set "PATH=%~dp0.installer\git\cmd;%PATH%"
 :: Preserve the existing launch default. This option can change generated pixels.
 set "STUDIO_ARGS=--fast-fp16"
 
@@ -15,6 +17,11 @@ python -c "" >nul 2>nul
 if not errorlevel 1 goto path_python
 py -3 -c "" >nul 2>nul
 if not errorlevel 1 goto python_launcher
+:: A Python in python.org's usual folders that neither PATH nor the py launcher
+:: finds: just for this user (before Windows has refreshed PATH), or for all
+:: users, installed without the launcher and without PATH.
+for %%V in (313 312 311) do if exist "%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe" (set "PYTHON=%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe" & goto configured_python)
+for %%V in (313 312 311) do if exist "%ProgramFiles%\Python%%V\python.exe" (set "PYTHON=%ProgramFiles%\Python%%V\python.exe" & goto configured_python)
 echo Studio needs Python 3.11 to 3.13.
 echo Install Python 3.13 with its launcher, or set PYTHON to a supported executable.
 goto failed

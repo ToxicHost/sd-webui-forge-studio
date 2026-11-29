@@ -2,13 +2,14 @@
 
 Forge Studio is a local image-generation app for Windows and NVIDIA GPUs. It
 runs on your own computer, on its own modified build of the Forge Neo engine,
-and puts generation, a
-painting Canvas, a Gallery and model tools in one window. You don't need Forge
-or another web UI installed.
+and puts generation, a painting Canvas, a Gallery and model tools in one
+window. You don't need Forge or another web UI installed.
 
 **Status: public beta (0.9.x).** It's in daily use, but expect rough edges.
 See [what works and what doesn't](docs/studio/FEATURE_STATUS.md).
-[Install](#install) · [Full tour](#whats-in-it)
+
+**[Download Forge-Studio-Setup.exe](https://github.com/ToxicHost/sd-webui-forge-studio/releases/latest/download/Forge-Studio-Setup.exe)**
+(Windows, NVIDIA) · [Other ways to install](#install) · [Full tour](#whats-in-it)
 
 ## What sets it apart
 
@@ -173,17 +174,38 @@ aren't available:
 
 ## What you need
 
-- Windows with an NVIDIA GPU and a current driver.
-- [Git for Windows](https://git-scm.com/download/win) and
-  [Python 3.13](https://www.python.org/downloads/) (64-bit).
-- About 5 GB of free space for setup, plus room for your models.
+- Windows 10 or 11 with an NVIDIA GPU and a current driver.
+- About 10 GB of free space for setup, plus room for your models.
 - At least one model (a checkpoint). Studio doesn't download one for you.
   The first-run screen links two free ones to start with, and Civitai and
   Hugging Face have many more.
 
 ## Install
 
-Open PowerShell in the folder where you want Studio, then run:
+### With the installer (easiest)
+
+Download
+[Forge-Studio-Setup.exe](https://github.com/ToxicHost/sd-webui-forge-studio/releases/latest/download/Forge-Studio-Setup.exe)
+and run it. It needs no admin rights and installs everything for your account:
+
+- Python 3.13, if you don't have Python 3.11 to 3.13 already;
+- Studio, with its own copy of Git for updates;
+- Studio's Python packages (about 3 GB, Torch included) and its seven helper
+  models. This takes 10 to 20 minutes, depending on your connection.
+
+Then Studio opens in your browser and asks where your models are. Start it
+later from **Forge Studio** in the Start menu or on your desktop.
+
+Windows may say "Windows protected your PC", because the installer isn't
+signed. Click **More info**, then **Run anyway**. Uninstalling (Windows
+Settings > Apps) removes the shortcuts and leaves Studio's folders, with your
+settings and pictures, for you to delete if you want.
+
+### With Git
+
+You need [Git for Windows](https://git-scm.com/download/win) and
+[Python 3.13](https://www.python.org/downloads/) (64-bit). Open PowerShell in
+the folder where you want Studio, then run:
 
 ```powershell
 git clone --depth 1 --branch main https://github.com/ToxicHost/sd-webui-forge-studio.git Forge-Studio
