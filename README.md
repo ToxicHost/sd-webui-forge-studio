@@ -201,6 +201,20 @@ signed. Click **More info**, then **Run anyway**. Uninstalling (Windows
 Settings > Apps) removes the shortcuts and leaves Studio's folders, with your
 settings and pictures, for you to delete if you want.
 
+**What the installer downloads, and from where:**
+
+| What | From | Checked |
+|---|---|---|
+| Python 3.13.17, only if you don't have 3.11 to 3.13 | python.org | Pinned SHA-256 |
+| MinGit 2.56.1, Studio's own copy of Git | github.com (Git for Windows' releases) | Pinned SHA-256 |
+| Studio itself | github.com (this repository) | Git checks every file against the commit |
+| Python packages | pypi.org | Pinned versions from `requirements.txt` |
+| Torch 2.11.0 with CUDA | download.pytorch.org | Pinned version |
+| Seven helper models (173 MB) | github.com (this repository's `studio-assets-v1` release) | Pinned SHA-256 each |
+
+A ZIP or Git install makes the same downloads on its first start, except
+Python and Git, which you install yourself.
+
 ### As a ZIP (no Git, no commands)
 
 1. Install [Python 3.13](https://www.python.org/downloads/release/python-31317/) (64-bit) with the
@@ -253,7 +267,9 @@ yours. Nothing updates on its own. With Git you can also run
 ## Privacy
 
 Studio runs on your computer and serves its pages only to your computer. No
-telemetry or analytics. After setup, it goes online only for:
+telemetry or analytics. Setup's downloads are listed under
+[With the installer](#with-the-installer-easiest). After setup, Studio goes
+online only for:
 
 - Civitai lookup in the model browsers and Check for Updates, when you press
   them (for a ZIP copy on a PC without Git, the first check also downloads
