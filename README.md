@@ -1,7 +1,8 @@
 # Forge Studio
 
 Forge Studio is a local image-generation app for Windows and NVIDIA GPUs. It
-runs on your own computer, on the Forge Neo engine, and puts generation, a
+runs on your own computer, on its own modified build of the Forge Neo engine,
+and puts generation, a
 painting Canvas, a Gallery and model tools in one window. You don't need Forge
 or another web UI installed.
 
@@ -94,7 +95,7 @@ See [what works and what doesn't](docs/studio/FEATURE_STATUS.md).
 
 - **20 tools:** brush, eraser, inpaint mask, fill, gradient, shape, text, smudge,
   blur, dodge, clone, liquify, pixelate, four selection tools, eyedropper, crop
-  and transform.
+  and transform. The text tool uses the fonts installed on your PC.
 - **Brushes:** presets from Basic Round to Pencil, Ink Wash, Charcoal, Pastel and
   Bristle Rake, with paper grain and pen pressure; symmetry painting (including
   radial); Mix, which carries wet colour along the stroke so that blue and yellow
@@ -158,7 +159,8 @@ checked in Studio.
 
 ## Not supported
 
-Studio has its own interface on the Forge Neo engine, so these aren't available:
+Studio has its own interface and its own build of the Forge Neo engine, so these
+aren't available:
 
 - Forge and A1111 extensions.
 - X/Y/Z Plot and other scripts, such as Prompt Matrix, Loopback and prompts from
@@ -243,8 +245,8 @@ The [user guide](docs/studio/USER_GUIDE.md) has more on backups and reports.
 ## Credits and licence
 
 Forge Studio is made by ToxicHost and Moritz. It began as an extension for Forge
-Neo. The Gallery is built on Moritz's TrackImage. Studio runs on
-[Forge Neo](https://github.com/Haoming02/sd-webui-forge-classic/tree/neo),
+Neo. The Gallery is built on Moritz's TrackImage. Studio runs on a modified
+version of [Forge Neo](https://github.com/Haoming02/sd-webui-forge-classic/tree/neo),
 and includes other open-source work listed in the
 [credits](docs/studio/THIRD_PARTY_NOTICES.md) and
 [model notes](docs/studio/BUNDLED_MODEL_ASSETS.md).
