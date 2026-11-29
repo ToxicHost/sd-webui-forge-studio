@@ -30,8 +30,10 @@ if you move an installation. Going back to an older version isn't supported.
 Studio serves its pages to this computer only. It goes online only for:
 
 - Civitai lookup in the Checkpoint and LoRA browsers (civitai.com), and Settings
-  > About > Check for Updates (Git, to the repository you cloned), when you press
-  them;
+  > About > Check for Updates (Git, to Studio's repository on GitHub), when you
+  press them. For a copy downloaded with GitHub's Download ZIP on a PC without
+  Git, the first check also downloads MinGit, Git for Windows' small build, from
+  its GitHub releases, checked before it is kept;
 - a ControlNet preprocessor's model, downloaded the first time you use that
   preprocessor;
 - Get the 3D pose model in a ControlNet unit set to Stage (one file from

@@ -201,10 +201,32 @@ signed. Click **More info**, then **Run anyway**. Uninstalling (Windows
 Settings > Apps) removes the shortcuts and leaves Studio's folders, with your
 settings and pictures, for you to delete if you want.
 
-### With Git
+### As a ZIP (no Git, no commands)
+
+1. Install [Python 3.13](https://www.python.org/downloads/release/python-31317/) (64-bit) with the
+   installer's default options.
+2. On this page, click the green **Code** button, then **Download ZIP**.
+3. Before you open it, right-click the ZIP, choose **Properties**, tick
+   **Unblock** and click **OK**. Otherwise Windows warns about every file in it.
+4. Extract it to a short folder path, such as `C:\Forge-Studio`. Rename the
+   folder now if you want another name: Studio keeps your settings in a folder
+   beside it with the same name plus `-data`.
+5. Double-click `Start-Studio.bat` in that folder.
+
+The first start takes a while: it sets up Python and downloads Torch (about
+3 GB) and seven small helper models (Auto Detail detectors, a mask model and
+an upscaler; 173 MB, each checked against a known hash). Then Studio opens in
+your browser and asks where your models are. After that, double-click
+`Start-Studio.bat` to start Studio.
+
+A ZIP copy updates like any other (see [Updating](#updating)). The first time
+you check, Studio turns the folder into an updatable copy, and downloads a
+small copy of Git (about 40 MB) into it if your PC has none.
+
+### With Git (command line)
 
 You need [Git for Windows](https://git-scm.com/download/win) and
-[Python 3.13](https://www.python.org/downloads/) (64-bit). Open PowerShell in
+[Python 3.13](https://www.python.org/downloads/release/python-31317/) (64-bit). Open PowerShell in
 the folder where you want Studio, then run:
 
 ```powershell
@@ -213,21 +235,20 @@ cd Forge-Studio
 .\Start-Studio.bat
 ```
 
-The first start takes a while: it sets up Python and downloads Torch and seven
-small helper models (Auto Detail detectors, a mask model and an upscaler;
-173 MB, each checked against a known hash). Then Studio opens in your browser
-and asks where your models are.
-
-After that, run `Start-Studio.bat` to start Studio.
+The first start takes a while, the same as for a ZIP copy above. After that,
+run `Start-Studio.bat` to start Studio.
 
 More detail, including where your settings and pictures are kept:
 [installation guide](docs/studio/GIT_INSTALL.md).
 
 ## Updating
 
-In Studio, open **Settings > About > Check for Updates**. Or close Studio and
-run `git pull --ff-only` in the Studio folder, then start it again. Nothing
-updates on its own.
+However you installed Studio, open **Settings > About > Check for Updates**
+and press **Update Now** when there is one, then close Studio and start it
+again. If you changed one of Studio's own files and the update changes it too,
+Studio asks whether to replace it (your copy is backed up first) or keep
+yours. Nothing updates on its own. With Git you can also run
+`git pull --ff-only` in the Studio folder.
 
 ## Privacy
 
@@ -235,7 +256,8 @@ Studio runs on your computer and serves its pages only to your computer. No
 telemetry or analytics. After setup, it goes online only for:
 
 - Civitai lookup in the model browsers and Check for Updates, when you press
-  them;
+  them (for a ZIP copy on a PC without Git, the first check also downloads
+  Git from Git for Windows' GitHub releases, checked against a known hash);
 - a ControlNet preprocessor's model, downloaded the first time you use that
   preprocessor (the Generate button says so while it does);
 - Stage's two models, each only when you press its button: **Get the 3D pose

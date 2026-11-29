@@ -11,3 +11,9 @@ forge_studio/frontend/**/*.bin -text
 # so these stay LF even when a Windows checkout builds the archive.
 /start-studio.sh text eol=lf
 /Start-Studio.command text eol=lf
+# ZA1. GitHub's Download ZIP writes the commit it was made from into this file,
+# so Check for Updates can turn a ZIP copy into a Git copy.
+/.studio-commit export-subst
+# cmd.exe can misread a batch file with Unix line endings; this also makes
+# GitHub's Download ZIP carry it with Windows line endings.
+/Start-Studio.bat text eol=crlf

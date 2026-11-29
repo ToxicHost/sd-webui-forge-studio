@@ -3,6 +3,23 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio is in public beta on Windows/NVIDIA.
 
+## 0.9.23: A ZIP download updates too — 2026-11-29
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and run Start-Studio.bat again. Nothing new is installed.
+
+- **Studio downloaded with Code > Download ZIP now updates itself.** Each ZIP
+  from GitHub now records which version it is. The first time you check for
+  updates, Studio turns the folder into an updatable copy, downloading a small
+  copy of Git (about 40 MB, checked against a known hash) if your PC has none,
+  then updates as usual. Files you changed are asked about, as for anyone.
+  A ZIP downloaded before 0.9.23 doesn't have that record: download Studio
+  once more to get one that updates.
+- **The README explains all three ways to install:** the installer, a ZIP,
+  and the Git command line. Its Python links now go straight to Python 3.13,
+  which Studio needs.
+- `Start-Studio.bat` now has Windows line endings in every download.
+
 ## 0.9.22: An installer — 2026-11-29
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,

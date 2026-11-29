@@ -34,18 +34,31 @@ fetch their branch by name, so a copy that follows the old one is pointed at
 online only when the owner presses, so a copy updated by hand with `git pull`
 gets a console line at startup instead (`follows_retired_branch`).
 
+ZA1. A copy downloaded with GitHub's "Code > Download ZIP" has no Git history.
+GitHub writes the commit it was made from into `.studio-commit`
+(`export-subst` in .gitattributes), so the first check or update turns such a
+folder into a Git copy in place: Git (the PC's, Studio's own from
+Forge-Studio-Setup.exe, or MinGit fetched now, pinned by hash) fetches `main`
+deep enough to hold that commit, and HEAD is set to it with the files left as
+they are. The owner's edits then show as edits, and U4 asks about them as for
+anyone. Owner's request, 2026-11-29.
+
 Source review: Evidence/source-review/U1-check-for-updates.md,
-Evidence/source-review/U3-move-to-main.md
+Evidence/source-review/U3-move-to-main.md, Evidence/source-review/ZA1-zip-updates.md
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
+import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -63,11 +76,38 @@ _LOCAL_TIMEOUT = 30
 _RETIRED_BRANCH = "release/tester-alpha-prep"
 _RELEASE_BRANCH = "main"
 
+#: ZA1. Filled with the commit by GitHub's Download ZIP; a placeholder in Git.
+STAMP_FILE = ".studio-commit"
+#: Where a ZIP copy is adopted from.
+SOURCE_URL = "https://github.com/ToxicHost/sd-webui-forge-studio.git"
+#: Studio's own Git: put there by Forge-Studio-Setup.exe, or fetched for a ZIP
+#: copy on Windows. The same MinGit as the installer (a test keeps them equal).
+OWN_GIT = Path(".installer") / "git" / "cmd" / "git.exe"
+MINGIT_URL = ("https://github.com/git-for-windows/git/releases/download/"
+              "v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip")
+MINGIT_SHA256 = "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd"
+_DOWNLOAD_TIMEOUT = 300
+#: How far back `main` is fetched, in steps, looking for the ZIP's commit.
+_DEEPEN_STEP, _DEEPEN_TIMES = 25, 8
+
+
+def _download(url: str, target: Path) -> None:
+    """Fetch `url` to `target`. Replaced in tests; runs only on the owner's press."""
+
+    request = urllib.request.Request(url, headers={"User-Agent": "Forge-Studio-updater"})
+    with urllib.request.urlopen(request, timeout=_DOWNLOAD_TIMEOUT) as response, \
+            open(target, "wb") as out:
+        shutil.copyfileobj(response, out, 1024 * 1024)
+
 
 class UpdateService:
-    def __init__(self, checkout: Any, *, run: Callable[..., Any] = subprocess.run) -> None:
+    def __init__(self, checkout: Any, *, run: Callable[..., Any] = subprocess.run,
+                 source_url: str = SOURCE_URL,
+                 download: Callable[[str, Path], None] = _download) -> None:
         self._root = Path(checkout)
         self._run = run
+        self._source_url = source_url
+        self._download = download
         self._lock = threading.Lock()
         self._progress = {"phase": "idle", "pct": 0, "message": ""}
 
@@ -77,7 +117,7 @@ class UpdateService:
         """`raw` keeps stdout exactly as Git wrote it: a porcelain line starts
         with a meaningful space (" M path"), which stripping would eat."""
 
-        git = shutil.which("git")
+        git = self._git_executable()
         if git is None:
             raise _Refusal("Git isn't installed, so Studio can't update itself. "
                            "Install Git for Windows, or download the new version by hand.")
@@ -102,6 +142,109 @@ class UpdateService:
         out = done.stdout or ""
         return done.returncode, (out if raw else out.strip()), (done.stderr or "").strip()
 
+    def _git_executable(self) -> str | None:
+        """Studio's own Git first (the installer's, or one fetched for a ZIP
+        copy), then the PC's."""
+
+        own = self._root / OWN_GIT
+        return str(own) if own.is_file() else shutil.which("git")
+
+    # -- ZA1: a copy from GitHub's Download ZIP ------------------------------------
+
+    def _stamp(self) -> str | None:
+        """The commit GitHub wrote into a ZIP copy, or None (a Git copy still
+        has the placeholder; an old ZIP has no file)."""
+
+        try:
+            text = (self._root / STAMP_FILE).read_text(encoding="ascii", errors="replace").strip()
+        except OSError:
+            return None
+        return text if re.fullmatch(r"[0-9a-f]{40}", text) else None
+
+    def _ensure_git(self) -> None:
+        """Git for adopting a ZIP copy: the PC's or Studio's own, else MinGit
+        fetched into `.installer/git` on Windows, checked against its hash."""
+
+        if self._git_executable() is not None:
+            return
+        if os.name != "nt":
+            raise _Refusal("Studio needs Git to update itself. Install Git (on a Mac: "
+                           "xcode-select --install), then check for updates again.")
+        folder = self._root / OWN_GIT.parents[1]
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        archive = folder.parent / "mingit.zip"
+        logger.info("UPDATE fetching Git for this ZIP copy (%s)", MINGIT_URL.rsplit("/", 1)[-1])
+        try:
+            self._download(MINGIT_URL, archive)
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            if digest != MINGIT_SHA256:
+                raise _Refusal("The Git download didn't match its checksum, so Studio didn't use "
+                               "it. Try again later.", detail=f"sha256 {digest}")
+            if folder.exists():
+                shutil.rmtree(folder)
+            with zipfile.ZipFile(archive) as bundle:
+                bundle.extractall(folder)
+        except _Refusal:
+            raise
+        except (OSError, zipfile.BadZipFile) as error:
+            raise _Refusal("Studio couldn't download Git, which it needs to update a copy "
+                           "downloaded as a ZIP.", offline=True, detail=str(error)) from None
+        finally:
+            if archive.exists():
+                archive.unlink()
+        if not (self._root / OWN_GIT).is_file():
+            raise _Refusal("Studio couldn't set up Git for updates.")
+
+    def _adopt_zip_copy(self) -> None:
+        """Turn a stamped ZIP copy into a Git copy at the ZIP's commit, files
+        untouched. Does nothing for a Git copy or an unstamped folder. A
+        failure removes the `.git` it made, so the next press starts clean."""
+
+        stamp = self._stamp()
+        if stamp is None or (self._root / ".git").exists():
+            return
+        self._ensure_git()
+        logger.info("UPDATE turning this ZIP copy (%s) into a Git copy", stamp[:8])
+
+        def step(*args: str, timeout: int = _LOCAL_TIMEOUT) -> str:
+            code, out, err = self._git(*args, timeout=timeout)
+            if code != 0:
+                raise _Refusal("Studio couldn't prepare this copy for updates.",
+                               offline=args[:1] == ("fetch",), detail=err)
+            return out
+
+        try:
+            step("init", "--quiet")
+            step("symbolic-ref", "HEAD", f"refs/heads/{_RELEASE_BRANCH}")
+            step("remote", "add", "-t", _RELEASE_BRANCH, "origin", self._source_url)
+            if os.name == "nt":
+                # Git for Windows' own default; cmd.exe can misread LF batch files.
+                step("config", "core.autocrlf", "true")
+            tracking = f"refs/remotes/origin/{_RELEASE_BRANCH}"
+            step("fetch", "--quiet", "--depth", "1", "origin", _RELEASE_BRANCH, timeout=_FETCH_TIMEOUT)
+            found = False
+            for _ in range(_DEEPEN_TIMES + 1):
+                if self._git("merge-base", "--is-ancestor", stamp, tracking)[0] == 0:
+                    found = True
+                    break
+                step("fetch", "--quiet", f"--deepen={_DEEPEN_STEP}", "origin", _RELEASE_BRANCH,
+                     timeout=_FETCH_TIMEOUT)
+            if not found:
+                step("fetch", "--quiet", "--unshallow", "origin", _RELEASE_BRANCH, timeout=_FETCH_TIMEOUT)
+                if self._git("merge-base", "--is-ancestor", stamp, tracking)[0] != 0:
+                    raise _Refusal("This ZIP isn't from Studio's release branch, so it can't "
+                                   "update itself. Download Studio again from GitHub.")
+            step("update-ref", f"refs/heads/{_RELEASE_BRANCH}", stamp)
+            step("branch", f"--set-upstream-to=origin/{_RELEASE_BRANCH}", _RELEASE_BRANCH)
+            # Index from the ZIP's commit; the files on disk stay exactly as they are.
+            step("reset", "--quiet")
+            # The stamp itself goes back to the placeholder Git holds.
+            step("checkout", "--", STAMP_FILE)
+        except _Refusal:
+            shutil.rmtree(self._root / ".git", ignore_errors=True)
+            raise
+        logger.info("UPDATE this ZIP copy now follows origin/%s at %s", _RELEASE_BRANCH, stamp[:8])
+
     def _tracked(self) -> tuple[str, str, str]:
         """`(remote, branch, upstream)` for the checked-out branch, or a refusal."""
 
@@ -113,8 +256,11 @@ class UpdateService:
                 raise _Refusal("Git couldn't read this copy of Studio, so it can't update "
                                "itself" + (f": {err.splitlines()[0][:200]}" if err else "."),
                                detail=err)
-            raise _Refusal("This copy of Studio wasn't installed with Git, so it can't "
-                           "update itself. Download the new version from GitHub instead.")
+            # ZA1. A stamped ZIP copy was adopted before this; what is left is an
+            # older ZIP, from before GitHub's ZIPs carried their commit.
+            raise _Refusal("This copy of Studio can't update itself: it was downloaded before "
+                           "Studio's downloads could update. Download Studio once more from "
+                           "GitHub; that copy will update itself.")
         code, upstream, _ = self._git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
         if code != 0 or "/" not in upstream:
             raise _Refusal("This copy doesn't follow a release branch, so it can't update "
@@ -277,6 +423,7 @@ class UpdateService:
         """`/studio/api/check-update`, in the Extension's reply shape."""
 
         try:
+            self._adopt_zip_copy()
             remote, branch, upstream = self._follow_release_branch(*self._tracked())
             self._fetch(remote, branch)
             state = self._status(upstream)
@@ -321,6 +468,7 @@ class UpdateService:
             return {"ok": False, "error": "An update is already running."}
         try:
             self._phase("checking", 5, "Checking update")
+            self._adopt_zip_copy()
             remote, branch, upstream = self._follow_release_branch(*self._tracked())
             self._phase("downloading", 10, "Downloading")
             self._fetch(remote, branch)
