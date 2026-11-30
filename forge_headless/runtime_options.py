@@ -100,6 +100,16 @@ ATTENTION_ORDER = ("sage", "xformers", "pytorch")
 #: everywhere. Anything else is a measured, owner-made choice.
 AUTO_ATTENTION = "pytorch"
 
+#: Set before torch loads when the installed torch is a ROCm build, exactly as
+#: Neo does at `modules_forge/initialization.py:41-44` (after ComfyUI v0.10.0's
+#: `main.py`): AOTriton's experimental kernels give consumer Radeon cards
+#: PyTorch's flash/memory-efficient attention. Studio never calls
+#: `initialize_forge`, so without this an AMD card ran without them. AMD1.
+ROCM_ENVIRONMENT = {
+    "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL": "1",
+    "OCL_SET_SVM_SIZE": "262144",
+}
+
 #: How a choice of attention is ENFORCED on the inherited backend.
 #:
 #: The backend picks by import success, in this order
@@ -257,13 +267,31 @@ def capabilities() -> tuple[Capability, ...]:
     found.append(Capability(name="attention:pytorch", available=True,
                             reason="", requires="torch"))
 
+    rocm = cuda and _rocm_build()
     for name in ("cuda_malloc", "cuda_stream", "pin_shared_memory",
                  "fast_fp16", "autotune"):
+        available = cuda
+        reason = "" if cuda else "no CUDA device"
+        if name == "cuda_malloc" and rocm:
+            # AMD1. Neo's `cuda_malloc.py` cites ComfyUI, which turns the async
+            # allocator on by default for `+cu` builds only; AUTO follows that
+            # rather than carry an NVIDIA-measured default onto an AMD card.
+            available, reason = False, "ROCm build: the async allocator is a CUDA-build default"
         found.append(Capability(
-            name=name, available=cuda,
-            reason="" if cuda else "no CUDA device", requires="cuda",
+            name=name, available=available, reason=reason, requires="cuda",
         ))
     return tuple(found)
+
+
+def _rocm_build() -> bool:
+    """Whether the installed torch is a ROCm build. Metadata only, no import."""
+
+    try:
+        from modules.accelerator_probe import torch_is_rocm
+
+        return torch_is_rocm()
+    except Exception:  # noqa: BLE001 - unknown is "not ROCm", the old answer
+        return False
 
 
 def _capable(found: tuple[Capability, ...], name: str) -> bool:
@@ -407,18 +435,27 @@ def resolve(config: Any = None,
 def apply_environment(settings: RuntimeOptions) -> dict[str, str]:
     """Set what must be set BEFORE torch is imported. Returns what changed.
 
-    Only `cuda_malloc`, and only this way: the CUDA allocator reads
+    `cuda_malloc`, and only this way: the CUDA allocator reads
     `PYTORCH_CUDA_ALLOC_CONF` when torch first initialises, so a value set
     after that is inert. Neo does this in
     `modules_forge/initialization.py:45-47`, which Studio does not call.
+
+    And on a ROCm build, the two variables Neo sets at
+    `modules_forge/initialization.py:41-44` for the same reason (AMD1). A value
+    already in the environment (Start-Studio's escape hatch) is left alone.
     """
 
     changed: dict[str, str] = {}
-    if not settings.cuda_malloc:
-        return changed
     if "torch" in sys.modules:
         # Too late to matter, and saying so beats setting a variable that
         # will be read by nobody.
+        return changed
+    if _rocm_build():
+        for key, value in ROCM_ENVIRONMENT.items():
+            if key not in os.environ:
+                os.environ[key] = value
+                changed[key] = value
+    if not settings.cuda_malloc:
         return changed
     existing = os.environ.get("PYTORCH_CUDA_ALLOC_CONF")
     value = ("backend:cudaMallocAsync" if not existing

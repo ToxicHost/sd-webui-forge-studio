@@ -3,6 +3,22 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio runs on Windows with an NVIDIA GPU.
 
+## 1.0.1: AMD cards on Linux (experimental) — 2026-11-30
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and start it again. On Windows nothing new is installed.
+
+- On Linux, `start-studio.sh` installs PyTorch's ROCm build when the computer
+  has an AMD graphics card and no NVIDIA one. A copy that already has the
+  NVIDIA build is switched over at its next start. Not yet run on a real AMD
+  card. See "Linux with an AMD card" in the README.
+- Settings > Performance & VRAM > GPU lists AMD cards too.
+- When Studio finds no usable GPU on an AMD machine, the message says why: the
+  wrong PyTorch build, no access to the card (the `render` group), a missing
+  driver, or a card this ROCm doesn't support.
+- The support report includes the PyTorch build and, on Linux, the AMD card's
+  memory and access.
+
 ## 1.0.0: Forge Studio 1.0 — 2026-11-29
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,

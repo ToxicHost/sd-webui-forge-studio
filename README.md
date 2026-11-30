@@ -286,7 +286,43 @@ online only for:
   Not yet tested on a real Mac.
 - **Linux (NVIDIA):** an [experimental Docker setup](packaging/docker/README.md).
   Not yet tested end to end.
-- AMD and Intel GPUs aren't supported yet.
+- **Linux (AMD):** experimental, not yet run on a real card. See
+  [Linux with an AMD card](#linux-with-an-amd-card) below.
+- AMD on Windows, and Intel GPUs, aren't supported yet.
+
+### Linux with an AMD card
+
+Studio installs PyTorch's ROCm build when the computer has an AMD graphics card
+and no NVIDIA one. You need:
+
+- the `amdgpu` driver, which current Linux kernels include, and access to it:
+
+  ```sh
+  sudo usermod -aG render,video "$USER"
+  ```
+
+  Then log out and back in.
+- Python 3.13, 3.12 or 3.11 with its venv package (on Ubuntu or Debian,
+  `sudo apt install python3.12-venv`), and Git.
+
+Then:
+
+```sh
+git clone --depth 1 --branch main https://github.com/ToxicHost/sd-webui-forge-studio.git ~/Forge-Studio
+cd ~/Forge-Studio
+sh start-studio.sh
+```
+
+Before it downloads anything, the first start says which graphics card it found
+and which PyTorch build it is installing. PyTorch's ROCm build alone is about
+6.5 GB to download and 15 GB on disk, so leave about 25 GB free. When it's done,
+Studio opens in your browser. In
+**Settings**, choose the folders that hold your checkpoints, text encoders and
+VAEs (Studio creates empty `models/Stable-diffusion`, `models/VAE` and
+`models/text_encoder` folders you can use).
+
+If generation says no GPU was found, the message names the cause. The support
+report is `venv/bin/python scripts/build_support_bundle.py`.
 
 ## Problems and feedback
 

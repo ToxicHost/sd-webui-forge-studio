@@ -8,6 +8,9 @@
 #
 # Unlike Start-Studio.bat this passes no --fast-fp16: that option is CUDA-only,
 # and on a Mac it would only be refused with a warning.
+#
+# On Linux with an AMD card (and no NVIDIA one) the bootstrap installs
+# PyTorch's ROCm build instead of the CUDA one (AMD1).
 
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -41,6 +44,9 @@ else
         done
     fi
     if [ -z "$BOOT_PYTHON" ]; then
+        if [ "$(uname -s)" = "Linux" ]; then
+            fail "Studio needs Python 3.11 to 3.13. Install python3.13 (or python3.12) and its venv package with your package manager, then run ./start-studio.sh again."
+        fi
         fail "Studio needs Python 3.11 to 3.13. Install Python 3.13 from python.org (macOS 64-bit universal2 installer), then start Studio again."
     fi
     "$BOOT_PYTHON" scripts/bootstrap_environment.py \

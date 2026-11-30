@@ -9,7 +9,8 @@ device the ENGINE chose -- Neo's `backend/memory_management.get_torch_device()`
 when that module is already imported, which it is after `bootstrap_backend` --
 so the report describes the device generation will actually run on:
 
-    cuda  -> `initialize_cuda`, unchanged since VC1;
+    cuda  -> `initialize_cuda`, unchanged since VC1 (AMD's ROCm build of
+             torch reports `cuda` too, and runs the same path -- AMD1);
     mps   -> `initialize_mps` (Apple Silicon, MAC1);
     other -> refused, with a sentence an owner can act on.
 
@@ -42,10 +43,62 @@ CPU = "cpu"
 MPS_BF16_MACOS = (14,)
 
 NO_ACCELERATOR_MESSAGE = (
-    "Studio found no NVIDIA graphics card (CUDA) and no Apple Silicon GPU "
-    "(MPS) on this computer, so it cannot generate images. Running on the "
-    "processor alone is not supported: one picture would take many minutes."
+    "Studio found no NVIDIA graphics card (CUDA), no AMD graphics card it can "
+    "use (ROCm, on Linux) and no Apple Silicon GPU (MPS) on this computer, so "
+    "it cannot generate images. Running on the processor alone is not "
+    "supported: one picture would take many minutes."
 )
+
+#: AMD1. When the card IS there, "found no card" sends the owner looking in
+#: the wrong place. These say which of the three usual causes it is.
+AMD_WRONG_TORCH_MESSAGE = (
+    "This computer has an AMD graphics card, but the installed PyTorch ({version}) "
+    "is not PyTorch's ROCm build, so it cannot use the card. Close Studio and "
+    "start it again with start-studio.sh: it replaces PyTorch with the ROCm build."
+)
+AMD_NO_ACCESS_MESSAGE = (
+    "This computer has an AMD graphics card, but this user may not open "
+    "/dev/kfd, so PyTorch cannot see the card. Run: sudo usermod -aG "
+    "render,video \"$USER\" -- then log out, log back in and start Studio again."
+)
+AMD_NO_DRIVER_MESSAGE = (
+    "This computer has an AMD graphics card, but /dev/kfd is missing: the "
+    "amdgpu kernel driver is not running for compute. Studio needs that driver "
+    "(part of current Linux kernels) to use the card."
+)
+AMD_UNSUPPORTED_MESSAGE = (
+    "This computer has an AMD graphics card and PyTorch's ROCm build ({version}), "
+    "but ROCm reports no usable GPU. The card is probably not one this ROCm "
+    "release supports. For close relatives of supported cards, starting Studio "
+    "with HSA_OVERRIDE_GFX_VERSION set (for example "
+    "HSA_OVERRIDE_GFX_VERSION=11.0.0 ./start-studio.sh) is the usual workaround."
+)
+
+
+def no_accelerator_message() -> str:
+    """The sentence for "no device", naming the AMD cause when there is one."""
+
+    if not sys.platform.startswith("linux"):
+        return NO_ACCELERATOR_MESSAGE
+    try:
+        from modules.accelerator_probe import (
+            AMD, NVIDIA, installed_torch_version, is_rocm_build, kfd_accessible,
+            linux_display_vendors)
+
+        vendors = linux_display_vendors()
+        if AMD not in vendors or NVIDIA in vendors:
+            return NO_ACCELERATOR_MESSAGE
+        version = installed_torch_version() or "unknown"
+        if not is_rocm_build(version):
+            return AMD_WRONG_TORCH_MESSAGE.format(version=version)
+        access = kfd_accessible()
+        if access is None:
+            return AMD_NO_DRIVER_MESSAGE
+        if access is False:
+            return AMD_NO_ACCESS_MESSAGE
+        return AMD_UNSUPPORTED_MESSAGE.format(version=version)
+    except Exception:  # noqa: BLE001 - a diagnosis never replaces the refusal
+        return NO_ACCELERATOR_MESSAGE
 
 
 def engine_device_kind() -> str | None:
@@ -105,11 +158,11 @@ def initialize_device(authorization: ControlledLoadAuthorization) -> DeviceRepor
     if kind == MPS:
         return initialize_mps(authorization)
     if kind == CPU:
-        raise HeadlessError("CONTROLLED_LOAD_NO_ACCELERATOR", NO_ACCELERATOR_MESSAGE)
+        raise HeadlessError("CONTROLLED_LOAD_NO_ACCELERATOR", no_accelerator_message())
     raise HeadlessError(
         "CONTROLLED_LOAD_DEVICE_UNSUPPORTED",
-        f"The engine selected a {kind!r} device. Studio supports NVIDIA (CUDA) "
-        "and Apple Silicon (MPS) only.",
+        f"The engine selected a {kind!r} device. Studio supports NVIDIA (CUDA), "
+        "AMD on Linux (ROCm) and Apple Silicon (MPS) only.",
     )
 
 
@@ -149,10 +202,21 @@ def initialize_cuda(authorization: ControlledLoadAuthorization) -> DeviceReport:
 
     torch.cuda.reset_peak_memory_stats(device)
 
-    try:
-        capability = "{}.{}".format(*torch.cuda.get_device_capability(device))
-    except Exception:  # noqa: BLE001
-        capability = "UNKNOWN"
+    # AMD1. A ROCm torch answers through `torch.cuda` too, and Neo drives it
+    # through the same branch (`memory_management.get_torch_device`). What
+    # differs is only what the numbers mean: `get_device_capability` returns
+    # the gfx major/minor, which reads as an NVIDIA compute capability, so the
+    # architecture name is reported instead, as Neo logs it (`:295-305`).
+    hip = getattr(torch.version, "hip", None)
+    notes = ["no VRAM ceiling; Neo's memory manager uses the whole card"]
+    if hip:
+        capability = str(getattr(properties, "gcnArchName", "") or "UNKNOWN")
+        notes.append(f"AMD ROCm (HIP {hip})")
+    else:
+        try:
+            capability = "{}.{}".format(*torch.cuda.get_device_capability(device))
+        except Exception:  # noqa: BLE001
+            capability = "UNKNOWN"
 
     try:
         supports_bf16 = bool(torch.cuda.is_bf16_supported())
@@ -167,7 +231,7 @@ def initialize_cuda(authorization: ControlledLoadAuthorization) -> DeviceReport:
         device_name=str(properties.name),
         compute_capability=capability,
         torch_version=str(torch.__version__),
-        torch_cuda_version=str(torch.version.cuda or "UNKNOWN"),
+        torch_cuda_version=("none" if hip else str(torch.version.cuda or "UNKNOWN")),
         total_vram_bytes=total,
         free_vram_bytes=int(free),
         supports_fp16=True,
@@ -177,7 +241,7 @@ def initialize_cuda(authorization: ControlledLoadAuthorization) -> DeviceReport:
         ceiling_bytes=total,
         ceiling_enforced=False,
         ceiling_mechanism="none",
-        notes=("no VRAM ceiling; Neo's memory manager uses the whole card",),
+        notes=tuple(notes),
     )
 
 

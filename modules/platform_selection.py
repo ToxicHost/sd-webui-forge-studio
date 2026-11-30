@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Mapping
+from typing import AbstractSet, Mapping
 
 
 # Platform families
@@ -32,6 +32,7 @@ UNKNOWN_PLATFORM = "unknown"
 
 # Acceleration families. This is an *install* family, not a runtime claim.
 CUDA = "cuda"
+ROCM = "rocm"
 MPS = "mps"
 CPU = "cpu"
 UNKNOWN_ACCELERATION = "unknown"
@@ -45,6 +46,14 @@ PLATFORM_DEFAULT = "platform_default"
 CUDA_INDEX_URL = "https://download.pytorch.org/whl/cu130"
 CUDA_TORCH_SPEC = "torch==2.11.0+cu130 torchvision==0.26.0+cu130"
 CUDA_XFORMERS_SPEC = "xformers==0.0.35"
+
+# AMD on Linux (AMD1): the SAME release again, PyTorch's own ROCm build.
+# Checked 2026-11-30 against download.pytorch.org/whl/rocm7.2: torch 2.11.0 and
+# torchvision 0.26.0 ship for cp310-cp314 on manylinux_2_28_x86_64 (rocm7.1 has
+# them too; rocm6.x and 7.0 do not). The wheels carry the ROCm libraries, so
+# the machine needs the amdgpu kernel driver, not a system ROCm install.
+ROCM_INDEX_URL = "https://download.pytorch.org/whl/rocm7.2"
+ROCM_TORCH_SPEC = "torch==2.11.0+rocm7.2 torchvision==0.26.0+rocm7.2"
 
 # Apple Silicon default: the SAME release as the CUDA pin, from plain PyPI.
 # Verified 2026-10-18 by resolving against PyPI for macosx_*_arm64 / cp313
@@ -106,20 +115,27 @@ def platform_family(system: str) -> str:
     return UNKNOWN_PLATFORM
 
 
-def acceleration_family(family: str, machine: str) -> str:
+def acceleration_family(family: str, machine: str,
+                        gpu_vendors: AbstractSet[str] | None = None) -> str:
     """Map platform and architecture onto an *install* acceleration family.
 
     Apple Silicon selects the MPS family because that is the build to install.
     It is not a statement that an MPS device is available at runtime -- an
     ARM64 Mac reports MPS here whether or not Torch can later use it.
+
+    `gpu_vendors` is what the caller found on the PCI bus
+    (`modules.accelerator_probe.linux_display_vendors`). Linux picks ROCm only
+    when it names AMD and not NVIDIA: an NVIDIA machine, a machine with both,
+    and a machine that could not tell all keep the CUDA default unchanged.
     """
 
     normalized_machine = str(machine or "").strip().casefold()
+    vendors = frozenset(gpu_vendors or ())
     if family == WINDOWS:
         return CUDA
     if family == LINUX:
-        # The retained source does not differentiate CUDA from non-CUDA Linux.
-        # Preserved rather than expanded.
+        if "amd" in vendors and "nvidia" not in vendors:
+            return ROCM
         return CUDA
     if family == MACOS:
         if normalized_machine in ARM64_MACHINES:
@@ -134,12 +150,13 @@ def select_torch_command(
     system: str,
     machine: str,
     environ: Mapping[str, str] | None = None,
+    gpu_vendors: AbstractSet[str] | None = None,
 ) -> TorchSelection:
     """Select the Torch install command without side effects."""
 
     env = os.environ if environ is None else environ
     family = platform_family(system)
-    acceleration = acceleration_family(family, machine)
+    acceleration = acceleration_family(family, machine, gpu_vendors)
 
     override_command = env.get("TORCH_COMMAND")
     override_index = env.get("TORCH_INDEX_URL")
@@ -171,6 +188,21 @@ def select_torch_command(
             index_url=index_url,
             supported=True,
             reason="Retained CUDA default for this platform.",
+        )
+
+    if acceleration == ROCM:
+        index_url = override_index or ROCM_INDEX_URL
+        return TorchSelection(
+            platform_family=family,
+            machine=str(machine or ""),
+            acceleration_family=ROCM,
+            source=PLATFORM_DEFAULT,
+            command=(
+                f"pip install {ROCM_TORCH_SPEC} --extra-index-url {index_url}"
+            ),
+            index_url=index_url,
+            supported=True,
+            reason="AMD graphics on Linux: PyTorch's ROCm build of the pinned release.",
         )
 
     if family == MACOS:

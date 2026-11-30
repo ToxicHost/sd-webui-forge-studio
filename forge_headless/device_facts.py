@@ -95,6 +95,18 @@ def describe() -> dict[str, str]:
         "attention_backend": attention_backend_value(),
     }
     memory_management = _engine()
+    if facts["device_type"] == "cuda":
+        # AMD1. A ROCm torch reports `cuda`; say which it really is, from the
+        # torch already loaded (never imported here).
+        torch = sys.modules.get("torch")
+        hip = getattr(getattr(torch, "version", None), "hip", None)
+        if hip:
+            facts["rocm"] = str(hip)
+            try:
+                facts["gpu_arch"] = str(torch.cuda.get_device_properties(
+                    memory_management.get_torch_device()).gcnArchName)
+            except Exception:  # noqa: BLE001 - optional detail
+                pass
     if facts["device_type"] == "mps" and memory_management is not None:
         try:
             version = memory_management.mac_version()

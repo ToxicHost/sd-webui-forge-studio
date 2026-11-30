@@ -469,8 +469,9 @@ def run(config_path: Path, runtime: dict[str, Any] | None = None,
             if gpu["source"] == "settings":
                 logger.info("GPU: using card %s, chosen in Settings.", gpu["applied"])
             elif gpu["source"] == "environment":
-                logger.info("GPU: CUDA_VISIBLE_DEVICES=%s is set, so the Settings "
-                            "choice is not applied.", gpu["applied"])
+                logger.info("GPU: a visible-devices variable (CUDA_/HIP_/ROCR_"
+                            "VISIBLE_DEVICES=%s) is set, so the Settings choice "
+                            "is not applied.", gpu["applied"])
             elif gpu["source"] == "too_late":
                 logger.warning("GPU: the Settings choice could not be applied; the "
                                "engine had already started.")

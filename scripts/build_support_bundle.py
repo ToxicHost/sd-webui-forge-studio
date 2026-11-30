@@ -174,6 +174,37 @@ def _apple() -> dict[str, object]:
     return {"chip": chip, "memory_bytes": memory_bytes, "macos": macos}
 
 
+def _amd() -> dict[str, object]:
+    """AMD card presence, VRAM and compute-device access on Linux; null elsewhere. AMD1.
+
+    The AMD counterpart of `_gpu`, read from sysfs because PyTorch's ROCm
+    wheels bring no `rocm-smi`. A PCI vendor and a VRAM size are shared by
+    every owner of the same card; no serial or unique id is read.
+    """
+
+    if not sys.platform.startswith("linux"):
+        return {"present": None, "vram_bytes": None, "kfd_access": None}
+    try:
+        from modules.accelerator_probe import (
+            AMD, amd_vram_bytes, kfd_accessible, linux_display_vendors)
+    except Exception:  # noqa: BLE001 - not collected, which null says
+        return {"present": None, "vram_bytes": None, "kfd_access": None}
+    return {"present": AMD in linux_display_vendors(),
+            "vram_bytes": amd_vram_bytes() or None,
+            "kfd_access": kfd_accessible()}
+
+
+def _torch_version() -> str | None:
+    """`2.11.0+rocm7.2` and the like, from package metadata; nothing is executed."""
+
+    try:
+        from importlib import metadata
+
+        return metadata.version("torch")
+    except Exception:  # noqa: BLE001 - absent or unreadable: not collected
+        return None
+
+
 def collect(state_root: Path | None) -> dict[str, object]:
     """THE ALLOW-LIST. Nothing outside this function is gathered."""
 
@@ -195,10 +226,13 @@ def collect(state_root: Path | None) -> dict[str, object]:
         },
         "gpu": _gpu(),
         "apple": _apple(),
+        "amd": _amd(),
         "versions": _versions(),
         # Presence, checked WITHOUT importing: `find_spec` does not execute the
         # package, so this cannot initialise CUDA as a side effect of asking.
         "torch_present": torch_spec is not None,
+        # Which build: `+cu130`, `+rocm7.2`, or none on a Mac. AMD1.
+        "torch_version": _torch_version(),
         "state_root_present": bool(state_root and state_root.is_dir()),
         "settings": None,
         "log_tail_lines": 0,
@@ -260,10 +294,16 @@ def _readable(report: dict[str, object], log: str | None) -> str:
         memory = apple.get("memory_bytes")                        # type: ignore[union-attr]
         out.append(f"mac            {apple['chip']}  macOS {apple.get('macos')}  "  # type: ignore[index,union-attr]
                    f"memory {round(memory / 1024**3) if memory else None} GB")
+    amd = report.get("amd") or {}                                 # type: ignore[union-attr]
+    if amd.get("present"):                                        # type: ignore[union-attr]
+        vram = amd.get("vram_bytes") or []                        # type: ignore[union-attr]
+        out.append(f"amd            vram {[round(v / 1024**3) for v in vram]} GB  "
+                   f"/dev/kfd access {amd.get('kfd_access')}")    # type: ignore[union-attr]
     out += [
         f"version        {versions['distribution_version']}",     # type: ignore[index]
         f"commit         {versions['repository_commit']}",        # type: ignore[index]
         f"torch present  {report['torch_present']}",
+        f"torch version  {report.get('torch_version')}",
         "",
         "NOT collected: your images, your Canvas documents, your gallery,",
         "your prompts, your model files, and the folders they live in.",
