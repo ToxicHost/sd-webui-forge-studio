@@ -5,8 +5,7 @@ runs on your own computer, on its own modified build of the Forge Neo engine,
 and puts generation, a painting Canvas, a Gallery and model tools in one
 window. You don't need Forge or another web UI installed.
 
-**Status: public beta (0.9.x).** It's in daily use, but expect rough edges.
-See [what works and what doesn't](docs/studio/FEATURE_STATUS.md).
+**Version 1.0.** See [what works and what doesn't](docs/studio/FEATURE_STATUS.md).
 
 **[Download Forge-Studio-Setup.exe](https://github.com/ToxicHost/sd-webui-forge-studio/releases/latest/download/Forge-Studio-Setup.exe)**
 (Windows, NVIDIA) · [Other ways to install](#install) · [Full tour](#whats-in-it)

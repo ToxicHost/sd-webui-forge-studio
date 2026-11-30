@@ -1,7 +1,12 @@
 # Forge Studio release notes
 
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
-exact installed revision. Studio is in public beta on Windows/NVIDIA.
+exact installed revision. Studio runs on Windows with an NVIDIA GPU.
+
+## 1.0.0: Forge Studio 1.0 — 2026-11-29
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and run Start-Studio.bat again. Nothing new is installed.
 
 ## 0.9.24: ZIP update fixes — 2026-11-29
 

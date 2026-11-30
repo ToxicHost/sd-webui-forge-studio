@@ -94,7 +94,7 @@ browser or starting a server.
 
 ## Features and limits
 
-This is a public beta (0.9.x; Settings > About shows which). See
+This is Forge Studio 1.0 (Settings > About shows the exact version). See
 [FEATURE_STATUS.md](FEATURE_STATUS.md),
 [DEPENDENCY_NOTES.md](DEPENDENCY_NOTES.md) and
 [BUNDLED_MODEL_ASSETS.md](BUNDLED_MODEL_ASSETS.md).
