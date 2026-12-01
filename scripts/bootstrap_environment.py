@@ -23,6 +23,16 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 VENV_DIR = APP_ROOT / "venv"
 REQUIREMENTS = APP_ROOT / "requirements.txt"
 
+# The launchers and the Windows installer run this file as a SCRIPT, so only
+# scripts/ is on sys.path, and `modules.platform_selection` /
+# `modules.accelerator_probe` (stdlib-only) are not importable until app/ is.
+# Done once, here, rather than inside the functions that need it: 1.0.1 did it
+# inside `torch_selection()` and `torch_install_command()` imported before
+# calling it, so every fresh install died at "Installing Torch" (CI run
+# 46542284871). Call order must not decide whether an import works.
+if str(APP_ROOT) not in sys.path:
+    sys.path.insert(0, str(APP_ROOT))
+
 #: The interpreter versions Studio is known to run on.
 #:
 #: A RANGE rather than a single pin: the vendored core supports several, and
@@ -123,8 +133,6 @@ def _wants_rocm_replacement(state: EnvironmentState) -> bool:
     if not state.torch_present or state.torch_version is None:
         return False
     try:
-        # FIRST: it puts app/ on sys.path. Run as a script (the launchers do),
-        # only scripts/ is there, and the imports below would fail into "no".
         selection = torch_selection()
         from modules.accelerator_probe import is_rocm_build
         from modules.platform_selection import PLATFORM_DEFAULT, ROCM

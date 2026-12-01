@@ -3,6 +3,13 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio runs on Windows with an NVIDIA GPU.
 
+## 1.0.2: Fresh installs work again — 2026-11-30
+
+1.0.1 broke new installs: setting up a new copy (the Windows installer, or
+`Start-Studio.bat` / `start-studio.sh` on a new download) stopped at "Installing
+Torch for your GPU". Copies that were already installed were not affected.
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`.
+
 ## 1.0.1: AMD cards on Linux (experimental) — 2026-11-30
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
