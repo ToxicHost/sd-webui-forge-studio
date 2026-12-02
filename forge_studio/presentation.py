@@ -126,6 +126,8 @@ _UPDATE_HANDLER_CSP_HASH = (
     "'sha256-q6WhThBFsQIP9RODqeJp+tqgTSG3Y20BYxMivfQlkX0='"
 )
 _WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+#: F2. Guards the one-time creation of the server's `FolioRequests`.
+_FOLIO_REQUESTS_LOCK = threading.Lock()
 
 
 class PresentationError(Exception):
@@ -3999,6 +4001,62 @@ class _StudioRequestHandler(BaseHTTPRequestHandler):
                             + quote(str(handle), safe=""))
         self._send_json(HTTPStatus.OK, reply)
 
+    def _folio_requests(self) -> Any:
+        """F2. The server's one `FolioRequests`, made on first use so a
+        machine without Folio pays one directory check per poll and no more."""
+
+        from forge_studio.folio_bridge import FolioRequests
+
+        found = getattr(self.server, "folio_requests", None)
+        if found is None:
+            with _FOLIO_REQUESTS_LOCK:
+                found = getattr(self.server, "folio_requests", None)
+                if found is None:
+                    found = FolioRequests()
+                    self.server.folio_requests = found
+        return found
+
+    def _folio_requests_route(self, method: str, path: str) -> None:
+        """F2. Folio's picture requests: the list, an answer, a dismissal.
+
+        Studio's server talks to Folio (which refuses browser origins); the
+        page names a result by its opaque delivery handle, as `/studio/file`
+        does, and never a path. Source review:
+        Evidence/source-review/F2-folio-requests.md
+        """
+
+        requests = self._folio_requests()
+        if method == "GET":
+            self._send_json(HTTPStatus.OK, requests.status())
+            return
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        if path == "/studio/folio/requests/dismiss":
+            self._send_json(HTTPStatus.OK, requests.dismiss(payload.get("request_id")))
+            return
+        from forge_studio.folio_bridge import CONTENT_TYPES
+
+        try:
+            picture = self._presentation.read_result_asset(str(payload.get("handle") or ""))
+        except Exception as exc:  # noqa: BLE001 - an owned refusal is "gone"
+            if getattr(exc, "error", None) is None:
+                raise
+            self._send_json(HTTPStatus.OK, {"ok": False,
+                                            "error": "That result is no longer available."})
+            return
+        media_type = str(getattr(picture, "media_type", "") or "").split(";")[0].strip()
+        extension = {value: key for key, value in CONTENT_TYPES.items()
+                     if key != ".jpeg"}.get(media_type)
+        if extension is None:
+            self._send_json(HTTPStatus.OK, {"ok": False,
+                                            "error": "Folio takes PNG, JPEG, WebP or GIF images."})
+            return
+        stem = re.sub(r"[^A-Za-z0-9 ._()-]+", "_", str(payload.get("name") or "")).strip(" ._")
+        stem = re.sub(r"\.(png|jpe?g|webp|gif|avif)$", "", stem, flags=re.IGNORECASE)[:80]
+        name = (stem or "studio-result") + extension
+        self._send_json(HTTPStatus.OK, requests.answer(
+            payload.get("request_id"), picture.content, name, media_type))
+
     def _workshop_route(self, method: str, path: str) -> None:
         """W1: everything under `/studio/workshop/`. The logic is
         `workshop_service.py`. Writes take the strict origin check, as Save
@@ -4659,6 +4717,10 @@ class _StudioRequestHandler(BaseHTTPRequestHandler):
                 if session is not None:
                     self._send_json(HTTPStatus.OK, session.status())
                     return
+            # F2. Folio's picture requests, for the page's poll.
+            if path == "/studio/folio/requests":
+                self._folio_requests_route("GET", path)
+                return
             # G1. Settings > GPU: the cards, the saved choice, what is in use.
             if path == "/studio/gpus":
                 from forge_headless.gpu_select import describe
@@ -5127,6 +5189,10 @@ class _StudioRequestHandler(BaseHTTPRequestHandler):
             # W1. Workshop.
             if path.startswith("/studio/workshop/"):
                 self._workshop_route("POST", path)
+                return
+            # F2. Answer or dismiss one of Folio's picture requests.
+            if path in ("/studio/folio/requests/answer", "/studio/folio/requests/dismiss"):
+                self._folio_requests_route("POST", path)
                 return
             # U1. Update Now: it rewrites Studio's own files, so strict origin.
             if path == "/studio/api/update" and getattr(self.server, "updater", None) is not None:

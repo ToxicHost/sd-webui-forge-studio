@@ -3046,6 +3046,46 @@ input[type="color"]:focus-visible { outline: 2px solid var(--accent); outline-of
   border-top-left-radius: 0; border-bottom-left-radius: 0;
 }
 
+/* F2. "Send to Folio for this frame": its own row, so the save split-button
+   keeps its shape; the row takes no space while the button is hidden. */
+.output-actions button[hidden] { display: none; }
+.output-folio-row:not(:has(button:not([hidden]))) { display: none; }
+.output-section > .output-folio-row { padding-top: 0; }
+.output-actions #outputToFolio { color: var(--text-2); }
+
+/* F2. Folio's picture requests, above the prompt. */
+.folio-requests[hidden], .folio-requests-list[hidden] { display: none; }
+.folio-requests {
+  margin-bottom: 6px; border: 1px solid var(--border-subtle);
+  border-radius: var(--radius); background: var(--bg-raised);
+}
+.folio-requests-head {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 5px 10px; background: none; border: none; cursor: pointer;
+  font-family: var(--font); font-size: 11px; color: var(--text-2); text-align: left;
+}
+.folio-requests-title { flex: 1; }
+.folio-requests-count {
+  min-width: 16px; padding: 0 5px; border-radius: 8px;
+  background: var(--accent); color: var(--bg-input);
+  font-size: 10px; line-height: 16px; text-align: center;
+}
+.folio-requests-list {
+  max-height: 260px; overflow-y: auto;
+  border-top: 1px solid var(--border-subtle);
+}
+.folio-request { padding: 6px 10px; border-bottom: 1px solid var(--border-subtle); }
+.folio-request:last-child { border-bottom: none; }
+.folio-request.active { background: var(--bg-input); box-shadow: inset 2px 0 0 var(--accent); }
+.folio-request-meta { display: flex; gap: 8px; align-items: baseline; font-size: 11px; }
+.folio-request-label { flex: 1; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folio-request-shape { color: var(--text-4); white-space: nowrap; font-size: 10px; }
+.folio-request-prompt {
+  margin: 3px 0 5px; font-size: 11px; color: var(--text-3); line-height: 1.4;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.folio-request-actions { display: flex; gap: 4px; }
+
 /* Output gallery save — icon-only square button + floating popover. */
 .output-actions .output-save-icon {
   flex: 0 0 auto;

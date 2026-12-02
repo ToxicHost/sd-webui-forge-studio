@@ -3,6 +3,17 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio runs on Windows with an NVIDIA GPU.
 
+## 1.0.4: Picture requests from Folio — 2026-12-02
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and start it again.
+
+- Where Folio is installed and running, Studio shows Folio's picture requests
+  above the prompt. Use fills in the prompt and a size in the frame's shape;
+  nothing is generated until you press Generate. "Send to Folio for this frame"
+  under the results sends the picture back, and Dismiss removes a request.
+  Studio talks to Folio on this computer only.
+
 ## 1.0.3: AMD cards on Windows (experimental) — 2026-12-01
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,

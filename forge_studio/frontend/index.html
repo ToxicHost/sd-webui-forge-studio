@@ -484,6 +484,14 @@
 
           <!-- Prompt -->
           <div class="prompt-section">
+            <!-- F2. Folio's picture requests. Hidden unless a running Folio has some. -->
+            <div class="folio-requests" id="folioRequests" hidden>
+              <button type="button" class="folio-requests-head" id="folioRequestsToggle" aria-expanded="false">
+                <span class="folio-requests-title" data-i18n="folio.requests.title">Requests from Folio</span>
+                <span class="folio-requests-count" id="folioRequestsCount"></span>
+              </button>
+              <div class="folio-requests-list" id="folioRequestsList" hidden></div>
+            </div>
             <div class="prompt-box" data-block="prompt">
               <textarea class="prompt-text" id="paramPrompt" rows="3" data-i18n-placeholder="ui.prompt.placeholder" placeholder="Describe what to generate..."></textarea>
               <div class="prompt-token-bar" id="tokenBar">
@@ -577,6 +585,10 @@
               <button id="outputSave" data-i18n-title="actions.save.tooltip" title="Save using your default format and folder"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span data-i18n="actions.save">Save</span></button>
               <button id="outputSaveAs" data-i18n-title="actions.saveAs.tooltip" title="Save As… — download to this computer through your browser (choose name, location, format)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg><span data-i18n="actions.saveAs">Save As…</span></button>
               <button id="outputSaveMore" class="output-save-more" data-i18n-title="actions.saveMore.tooltip" title="More destinations — Save to Gallery, Export EXR"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button>
+            </div>
+            <!-- F2. Shown only while a Folio request is in use and the selected result can be sent. -->
+            <div class="output-actions output-folio-row">
+              <button id="outputToFolio" hidden data-i18n-title="folio.requests.sendTooltip" title="Send this result to Folio for the frame that asked for it"><span data-i18n="folio.requests.send">Send to Folio for this frame</span></button>
             </div>
           </div>
 

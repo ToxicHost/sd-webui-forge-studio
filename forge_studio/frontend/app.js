@@ -6624,6 +6624,259 @@ function _updateOutputInfo() {
     info.classList.remove("has-info");
     info.onclick = null;
   }
+  window.FolioRequests?.syncResultButton();
+}
+
+
+// ═══════════════════════════════════════════
+// F2. FOLIO'S PICTURE REQUESTS
+// ═══════════════════════════════════════════
+//
+// Folio ("Ask Studio for a picture") keeps a queue of prompts, each with a
+// frame's print size. Studio's SERVER talks to Folio
+// (`folio_bridge.FolioRequests`): Folio refuses browser origins, and this page
+// only polls /studio/folio/requests. Nothing here generates -- Use fills the
+// prompt and the size, and the owner presses Generate.
+// Source review: Evidence/source-review/F2-folio-requests.md
+
+const _FOLIO_RATIOS = [[1, 1], [5, 4], [4, 3], [3, 2], [16, 10], [5, 3], [16, 9], [2, 1], [21, 9], [3, 1]];
+
+/** A request's generation size: the current area (the owner's size for the
+ *  loaded model, held to 512²..1536²) at the frame's ratio, sides in 64s.
+ *  Of the four 64-grid neighbours, the one whose ratio is closest wins (the
+ *  frame's shape is what Folio asked for), then the one closest in area --
+ *  rounding each side on its own drifted 3:2 to 1.45 at 1536². */
+function folioSizeFor(reqW, reqH, curW, curH) {
+  const ratio = reqW / reqH;
+  const area = Math.min(1536 * 1536, Math.max(512 * 512, (curW || 1024) * (curH || 1024)));
+  const w0 = Math.sqrt(area * ratio);
+  const grid = (v) => [Math.floor(v / 64), Math.ceil(v / 64)]
+    .map(n => Math.min(4096, Math.max(64, n * 64)));
+  let best = null;
+  for (const w of grid(w0)) {
+    for (const h of grid(w0 / ratio)) {
+      const r = Math.abs(Math.log(w / h / ratio));
+      const a = Math.abs(Math.log(w * h / area));
+      if (!best || r < best.r - 1e-9 || (Math.abs(r - best.r) <= 1e-9 && a < best.a)) {
+        best = { w, h, r, a };
+      }
+    }
+  }
+  return { width: best.w, height: best.h };
+}
+
+/** "3:2 landscape", "2:3 portrait", "1:1 square", or "1.41:1 landscape". */
+function folioShape(w, h) {
+  const r = w / h;
+  const long = Math.max(r, 1 / r);
+  if (long < 1.02) return "1:1 " + _i18n("folio.requests.square", "square");
+  let a = null, b = null;
+  for (const [x, y] of _FOLIO_RATIOS) {
+    if (Math.abs(long - x / y) / (x / y) < 0.02) { a = x; b = y; break; }
+  }
+  const name = a === null ? long.toFixed(2).replace(/0+$/, "").replace(/\.$/, "") + ":1"
+    : (r > 1 ? a + ":" + b : b + ":" + a);
+  const shown = (a === null && r < 1) ? "1:" + name.slice(0, -2) : name;
+  return shown + " " + (r > 1 ? _i18n("folio.requests.landscape", "landscape")
+                               : _i18n("folio.requests.portrait", "portrait"));
+}
+
+const FolioRequests = {
+  // absent | offline | unsupported | ready (the server's answer); "off" until the first.
+  state: "off",
+  requests: [],
+  active: null,     // { id, label } -- the request Use was pressed for
+  open: false,
+  _timer: null,
+  _polling: false,
+  _sending: false,
+
+  init() {
+    document.getElementById("folioRequestsToggle")?.addEventListener("click", () => {
+      this.open = !this.open;
+      this.render();
+    });
+    document.getElementById("folioRequestsList")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-folio-action]");
+      if (!btn) return;
+      const id = btn.dataset.requestId || "";
+      const act = btn.dataset.folioAction;
+      if (act === "use") this.use(id);
+      else if (act === "dismiss") this.dismiss(id);
+      else if (act === "stop") { this.active = null; this.render(); }
+    });
+    document.getElementById("outputToFolio")?.addEventListener("click", () => this.sendSelected());
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && this.state !== "absent") this.poll();
+    });
+    this.poll();
+  },
+
+  _schedule(ms) {
+    clearTimeout(this._timer);
+    this._timer = setTimeout(() => this.poll(), ms);
+  },
+
+  // Every 4 s while Folio answers, 20 s while it is closed or too old for
+  // requests, and never again on a machine where Folio has never run. A
+  // hidden tab skips its turn; showing it again polls at once.
+  async poll() {
+    if (this._polling) return;
+    if (document.hidden) { this._schedule(4000); return; }
+    this._polling = true;
+    let reply = null;
+    try { reply = await API.get("/studio/folio/requests"); } catch (_) { reply = null; }
+    this._polling = false;
+    const state = (reply && typeof reply.state === "string") ? reply.state : "offline";
+    this.state = state;
+    this.requests = (state === "ready" && Array.isArray(reply.requests)) ? reply.requests : [];
+    // Answered or dismissed in Folio itself: it is no longer anyone's request.
+    if (state === "ready" && this.active && !this.requests.some(r => r.id === this.active.id)) {
+      this.active = null;
+    }
+    this.render();
+    if (state !== "absent") this._schedule(state === "ready" ? 4000 : 20000);
+  },
+
+  render() {
+    const box = document.getElementById("folioRequests");
+    if (!box) return;
+    const count = this.requests.length;
+    box.hidden = !(this.state === "ready" && count > 0);
+    const badge = document.getElementById("folioRequestsCount");
+    if (badge) badge.textContent = String(count);
+    document.getElementById("folioRequestsToggle")?.setAttribute("aria-expanded", this.open ? "true" : "false");
+    const list = document.getElementById("folioRequestsList");
+    if (list) {
+      list.hidden = !this.open;
+      list.innerHTML = this.requests.map(r => this._itemHtml(r)).join("");
+    }
+    this.syncResultButton();
+  },
+
+  _itemHtml(r) {
+    const active = !!(this.active && this.active.id === r.id);
+    const id = _escapeHtml(r.id);
+    const label = r.label || _i18n("folio.requests.untitled", "Untitled frame");
+    const prompt = r.prompt
+      ? _escapeHtml(r.prompt)
+      : "<em>" + _escapeHtml(_i18n("folio.requests.noPrompt", "No prompt")) + "</em>";
+    const primary = active
+      ? `<button type="button" class="ar-btn" data-folio-action="stop" data-request-id="${id}">${_escapeHtml(_i18n("folio.requests.stop", "Stop using"))}</button>`
+      : `<button type="button" class="ar-btn" data-folio-action="use" data-request-id="${id}" title="${_escapeHtml(_i18n("folio.requests.useTooltip", "Fill the prompt and size from this request. Nothing generates until you press Generate."))}">${_escapeHtml(_i18n("folio.requests.use", "Use"))}</button>`;
+    return `<div class="folio-request${active ? " active" : ""}">`
+      + `<div class="folio-request-meta"><span class="folio-request-label">${_escapeHtml(label)}</span>`
+      + `<span class="folio-request-shape">${_escapeHtml(folioShape(r.width, r.height))}</span></div>`
+      + `<div class="folio-request-prompt" title="${_escapeHtml(r.prompt || "")}">${prompt}</div>`
+      + `<div class="folio-request-actions">${primary}`
+      + `<button type="button" class="ar-btn ar-clear" data-folio-action="dismiss" data-request-id="${id}">${_escapeHtml(_i18n("folio.requests.dismiss", "Dismiss"))}</button></div>`
+      + `</div>`;
+  },
+
+  use(id) {
+    const req = this.requests.find(r => r.id === id);
+    if (!req) return;
+    if (State.generating) {
+      showToast(_i18n("folio.requests.busy", "Wait for the current generation to finish."), "info");
+      return;
+    }
+    const prompt = document.getElementById("paramPrompt");
+    if (prompt) {
+      prompt.value = req.prompt || "";
+      prompt.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    const wEl = document.getElementById("paramWidth");
+    const hEl = document.getElementById("paramHeight");
+    if (wEl && hEl) {
+      const curW = parseInt(wEl.value) || 1024;
+      const curH = parseInt(hEl.value) || 1024;
+      const size = folioSizeFor(req.width, req.height, curW, curH);
+      if (size.width !== curW || size.height !== curH) {
+        // As the ratio buttons do: one undo step, then ONE change event --
+        // the handler reads both inputs and resizes the canvas once.
+        window.StudioCore?.saveStructuralUndo?.("Folio request");
+        wEl.value = size.width;
+        hEl.value = size.height;
+        wEl.dispatchEvent(new Event("change"));
+        window._syncARToSize?.(size.width, size.height);
+      }
+    }
+    this.active = { id: req.id, label: req.label || "" };
+    this.open = false;
+    this.render();
+    showToast(_i18n("folio.requests.using", "Prompt and size set from Folio. Press Generate when ready."), "info");
+  },
+
+  async dismiss(id) {
+    let reply = null;
+    try { reply = await API.post("/studio/folio/requests/dismiss", { request_id: id }); } catch (_) { reply = null; }
+    if (reply && reply.ok) {
+      this.requests = this.requests.filter(r => r.id !== id);
+      if (this.active && this.active.id === id) this.active = null;
+      this.render();
+    } else {
+      showToast((reply && reply.error) || _i18n("folio.requests.dismissFailed", "Couldn't dismiss the request"), "info");
+    }
+  },
+
+  /** The opaque delivery handle a result's address carries, or "" (a
+   *  picture with no handle cannot be sent: the server never takes a path). */
+  _handleOf(entry) {
+    if (!entry || typeof entry.url !== "string") return "";
+    try {
+      const url = new URL(entry.url, window.location.origin);
+      if (!/^\/studio\/file(\/|$)/.test(url.pathname)) return "";
+      return url.searchParams.get("path") || "";
+    } catch (_) {
+      return "";
+    }
+  },
+
+  syncResultButton() {
+    const btn = document.getElementById("outputToFolio");
+    if (!btn) return;
+    const entry = State.sessionEntries && State.sessionEntries[State.selectedOutputIdx];
+    const show = !!(this.active && this.state === "ready" && this._handleOf(entry));
+    btn.hidden = !show;
+    if (show) {
+      btn.title = _i18n("folio.requests.sendTooltipFor", "Send this result to Folio for “{label}”",
+        { label: this.active.label || _i18n("folio.requests.untitled", "Untitled frame") });
+    }
+  },
+
+  async sendSelected() {
+    const entry = State.sessionEntries && State.sessionEntries[State.selectedOutputIdx];
+    const handle = this._handleOf(entry);
+    if (!this.active || !handle || this._sending) return;
+    const btn = document.getElementById("outputToFolio");
+    const target = this.active;
+    this._sending = true;
+    if (btn) btn.disabled = true;
+    let reply = null;
+    try {
+      reply = await API.post("/studio/folio/requests/answer",
+        { request_id: target.id, handle, name: entry.filename || "" });
+    } catch (e) {
+      reply = null;
+    }
+    this._sending = false;
+    if (btn) btn.disabled = false;
+    if (reply && reply.ok) {
+      showToast(_i18n("folio.requests.sent", "Sent to Folio for “{label}”",
+        { label: target.label || _i18n("folio.requests.untitled", "Untitled frame") }), "success");
+      this.requests = this.requests.filter(r => r.id !== target.id);
+      if (this.active && this.active.id === target.id) this.active = null;
+      this.render();
+    } else {
+      showToast((reply && reply.error) || _i18n("gallery.toast.folioFailed", "Couldn't send to Folio"), "error");
+    }
+  },
+};
+window.FolioRequests = FolioRequests;
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", () => FolioRequests.init());
+} else {
+  setTimeout(() => FolioRequests.init(), 0);
 }
 
 
