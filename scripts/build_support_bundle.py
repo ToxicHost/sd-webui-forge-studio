@@ -182,13 +182,22 @@ def _amd() -> dict[str, object]:
     every owner of the same card; no serial or unique id is read.
     """
 
+    nothing = {"present": None, "vram_bytes": None, "kfd_access": None}
+    if sys.platform == "win32":
+        # AMD2: presence from the registry; Windows has no sysfs VRAM figure
+        # and no /dev/kfd, so those stay null ("not collected").
+        try:
+            from modules.accelerator_probe import AMD, windows_display_vendors
+        except Exception:  # noqa: BLE001
+            return nothing
+        return {**nothing, "present": AMD in windows_display_vendors()}
     if not sys.platform.startswith("linux"):
-        return {"present": None, "vram_bytes": None, "kfd_access": None}
+        return nothing
     try:
         from modules.accelerator_probe import (
             AMD, amd_vram_bytes, kfd_accessible, linux_display_vendors)
     except Exception:  # noqa: BLE001 - not collected, which null says
-        return {"present": None, "vram_bytes": None, "kfd_access": None}
+        return nothing
     return {"present": AMD in linux_display_vendors(),
             "vram_bytes": amd_vram_bytes() or None,
             "kfd_access": kfd_accessible()}

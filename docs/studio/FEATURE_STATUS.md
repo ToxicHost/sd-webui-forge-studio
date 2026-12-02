@@ -56,8 +56,9 @@ names what was checked, not a certification of every model or setting.
 |---|---|
 | Mac (Apple Silicon) | Built and tested on Windows with simulated Mac devices; not yet run on a real Mac. See [MAC_INSTALL.md](MAC_INSTALL.md). |
 | Linux/NVIDIA Docker | Experimental [setup supplied](../../packaging/docker/README.md); config and native adapter checks only. Image build, GPU passthrough and container generation have not been run end to end. |
-| AMD on Linux | Experimental. `start-studio.sh` installs PyTorch's ROCm build (2.11, ROCm 7.2) when the computer has an AMD card and no NVIDIA one; Settings > Performance & VRAM > GPU lists AMD cards. Tested in code only; not yet run on a real AMD card. See the README. |
-| AMD on Windows, Intel GPUs | Not supported yet. |
+| AMD on Linux | Experimental. `start-studio.sh` installs PyTorch's ROCm build (2.11, ROCm 7.2) when the computer has an AMD card and no NVIDIA one; Settings > Performance & VRAM > GPU lists AMD cards. Installs and generates on an RX 9060 XT (one tester). On 16 GB of system RAM, Hires with Auto Detail can run out of memory and fall back to a slow tiled VAE. See the README. |
+| AMD on Windows | Experimental. Setup installs AMD's ROCm build of PyTorch (2.11, ROCm 10.0) and the kernels for the detected chip when the PC has an AMD card and no NVIDIA one. Not yet run on a real AMD card. See the README. |
+| Intel GPUs | Not supported yet. |
 | Anima 2.9B and 3.8B (40 and 52 blocks) | Not yet run. Since 0.9.13 Studio builds the model with the file's own block count, and a LoRA for a smaller model follows Forge Neo's block tables. No such model has been run here; pictures from 28-block models were checked pixel-identical. Word masks on these models use blocks chosen on 28-block models, and Workshop's block weights name the first 28 blocks. |
 | Extensions, scripts and the API | Not supported: Forge and A1111 extensions, X/Y/Z Plot and other scripts, the public `/sdapi` API. |
 | Other Forge Neo features | Not supported: img2img resize modes and batch from a folder, Styles, face restoration, video generation. |

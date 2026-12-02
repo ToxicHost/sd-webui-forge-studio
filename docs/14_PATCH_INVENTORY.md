@@ -10,7 +10,7 @@ were already made and commented in place, and this file catalogues them rather
 than introducing anything.
 
 ```text
-scope     modules/ · modules_forge/ · backend/          40 files, +1861 -84
+scope     modules/ · modules_forge/ · backend/          41 files, +2153 -84
 backend/  new model-family files, plus 2 registration points (PATCH-004),
           plus one upstream backport (PATCH-005), plus one sampler line
           (PATCH-006, a no-op for image latents)
@@ -149,8 +149,9 @@ falls back to 8 for a non-integer ratio.
 
 # PATCH-002 — Platform-aware install-command selection
 
-- **Neo file(s):** `modules/launch_utils.py`; new file
-  `modules/platform_selection.py` (300 lines, stdlib-only)
+- **Neo file(s):** `modules/launch_utils.py`; new files
+  `modules/platform_selection.py` (399 lines, stdlib-only) and
+  `modules/accelerator_probe.py` (201 lines, stdlib-only; AMD1/AMD2)
 - **Studio owner module:** none — this runs at install time, before Studio exists
 - **Reason:** Neo's launcher assumed a CUDA wheel. The book makes Windows, macOS
   and Linux first-class targets *during development*, not at release cleanup, and
@@ -169,6 +170,14 @@ falls back to 8 for a non-integer ratio.
   CUDA pin's release, `torch==2.11.0 torchvision==0.26.0`, verified on PyPI. An
   unrecognized platform now **fails loudly instead of installing the wrong
   thing**. Owner overrides via environment are trusted verbatim, unchanged.
+  **AMD (AMD1 2026-11-30, AMD2 2026-12-01):** `accelerator_probe.py` reads the
+  display adapters' PCI vendors (Linux sysfs, Windows registry) and the installed
+  torch build from metadata, without importing torch. A machine with an AMD card
+  and no NVIDIA one selects ROCm: PyTorch's `rocm7.2` build on Linux, and on
+  Windows AMD's `+rocm10.0.0` build from AMD's index plus a per-chip kernel
+  step (`rocm_windows_device_command`). Every other machine's command is
+  unchanged. Records: `Evidence/source-review/AMD1-linux-rocm.md`,
+  `AMD2-windows-rocm.md`.
 - **Feature flag:** environment overrides are the escape hatch and pre-date this.
 - **Tests:** the module's own suite in `tests/studio_alpha/` covering the
   platform/machine matrix. Note what it does NOT claim: selecting a command is

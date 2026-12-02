@@ -524,8 +524,9 @@ def run(config_path: Path, runtime: dict[str, Any] | None = None,
             if kind == "cpu":
                 logger.warning(
                     "Compute device: none usable. Studio found no NVIDIA GPU "
-                    "(CUDA) and no Apple Silicon GPU (MPS). The interface works, "
-                    "but Generate will refuse with this explanation.")
+                    "(CUDA), no AMD GPU it can use (ROCm) and no Apple Silicon "
+                    "GPU (MPS). The interface works, but Generate will refuse "
+                    "with an explanation.")
             else:
                 extra = ""
                 if kind == "mps":

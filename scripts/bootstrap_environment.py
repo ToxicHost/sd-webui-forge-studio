@@ -54,6 +54,9 @@ class EnvironmentState:
     torch_present: bool
     #: `torch.__version__` as the venv reports it, e.g. `2.11.0+rocm7.2`.
     torch_version: str | None = None
+    #: AMD's per-chip kernel packages installed beside a Windows ROCm torch,
+    #: e.g. ("amd-torch-device-gfx1200",). Empty on every other build. AMD2.
+    amd_devices: tuple[str, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -84,28 +87,45 @@ def inspect(venv_dir: Path = VENV_DIR,
     run = runner or subprocess.run
     try:
         # The version rides along with the import check: one probe either
-        # way, and it is what tells a CUDA torch on an AMD machine (AMD1).
-        probe = run([str(interpreter), "-c", "import torch; print(torch.__version__)"],
+        # way, and it is what tells a CUDA torch on an AMD machine (AMD1),
+        # and a Windows ROCm torch whose chip kernels never arrived (AMD2).
+        probe = run([str(interpreter), "-c", _TORCH_PROBE],
                     capture_output=True, text=True, check=False)
     except OSError:
         # An interpreter that cannot be executed is not an interpreter.
         return EnvironmentState(interpreter=None, torch_present=False)
     present = probe.returncode == 0
     output = (getattr(probe, "stdout", None) or "").strip() if present else ""
+    lines = output.splitlines()
+    version = next((line.split("=", 1)[1] for line in lines
+                    if line.startswith("STUDIO_TORCH=")), None)
+    if version is None and lines:
+        version = lines[-1]  # an older probe's shape: the version, last
+    devices = next((line.split("=", 1)[1] for line in lines
+                    if line.startswith("STUDIO_AMD_DEVICES=")), "")
     return EnvironmentState(interpreter=interpreter, torch_present=present,
-                            torch_version=output.splitlines()[-1] if output else None)
+                            torch_version=version,
+                            amd_devices=tuple(d for d in devices.split(",") if d))
+
+
+#: One process: import torch, then name its version and any AMD kernel
+#: packages. Markers, because torch may print its own lines first.
+_TORCH_PROBE = (
+    "import torch; print('STUDIO_TORCH=' + torch.__version__); "
+    "import importlib.metadata as md; "
+    "print('STUDIO_AMD_DEVICES=' + ','.join(sorted("
+    "(d.metadata['Name'] or '').lower() for d in md.distributions() "
+    "if (d.metadata['Name'] or '').lower().startswith('amd-torch-device-'))))"
+)
 
 
 def _gpu_vendors() -> frozenset[str]:
-    """What the PCI bus shows, on Linux only. Empty means "could not tell"."""
+    """The display adapters' vendors: sysfs on Linux, the registry on Windows
+    (AMD2). Empty means "could not tell"."""
 
-    if not sys.platform.startswith("linux"):
-        return frozenset()
-    if str(APP_ROOT) not in sys.path:
-        sys.path.insert(0, str(APP_ROOT))
-    from modules.accelerator_probe import linux_display_vendors
+    from modules.accelerator_probe import display_vendors
 
-    return linux_display_vendors()
+    return display_vendors()
 
 
 def torch_selection():
@@ -148,21 +168,30 @@ def _wants_rocm_replacement(state: EnvironmentState) -> bool:
 #: unpacked; pytorch-triton-rocm 3.5.1 is 0.27 GB and 0.90 GB.
 ROCM_DOWNLOAD_NOTE = "about 6.5 GB to download, about 15 GB on disk"
 
+#: Measured 2026-12-01 the same way on AMD's stable index, for an RX 9060 XT
+#: (gfx1200), cp313 win_amd64: rocm-sdk-core 0.76 GB (2.23 GB unpacked),
+#: rocm-sdk-libraries 0.12 (0.69), torch 0.11 (0.48), the gfx1200 kernels
+#: 0.38 + 0.05 + 0.16 (0.84). Other chips differ a little.
+ROCM_WINDOWS_DOWNLOAD_NOTE = "about 1.7 GB to download, about 4.5 GB on disk"
+
 
 def install_note(selection, gpu_vendors: frozenset[str]) -> str:
     """One line saying what was detected and which PyTorch build follows. AMD1.
 
     Printed BEFORE the download, so a wrong detection is seen in seconds
-    rather than after gigabytes. It says "Found" only for what the PCI bus
-    actually showed (Linux); Windows does not look, so it does not claim to.
+    rather than after gigabytes. It says "Found" only for what the machine
+    actually showed: the PCI bus on Linux, the registry on Windows (AMD2).
     """
 
     from modules.platform_selection import (
-        CUDA, ENVIRONMENT_OVERRIDE, LINUX, MPS, ROCM)
+        CUDA, ENVIRONMENT_OVERRIDE, LINUX, MPS, ROCM, WINDOWS)
 
     if selection.source == ENVIRONMENT_OVERRIDE:
         return "Installing PyTorch with your TORCH_COMMAND."
     family = selection.acceleration_family
+    if family == ROCM and selection.platform_family == WINDOWS:
+        return ("Found an AMD graphics card: installing AMD's ROCm build of PyTorch "
+                f"({ROCM_WINDOWS_DOWNLOAD_NOTE}).")
     if family == ROCM:
         return ("Found an AMD graphics card: installing PyTorch's ROCm build "
                 f"({ROCM_DOWNLOAD_NOTE}).")
@@ -170,7 +199,7 @@ def install_note(selection, gpu_vendors: frozenset[str]) -> str:
         return "Found Apple Silicon: installing PyTorch's Mac build."
     if family != CUDA:
         return ""
-    if selection.platform_family != LINUX:
+    if selection.platform_family not in (LINUX, WINDOWS):
         return "Installing PyTorch's NVIDIA (CUDA) build."
     vendors = set(gpu_vendors or ())
     if "nvidia" in vendors:
@@ -183,9 +212,27 @@ def install_note(selection, gpu_vendors: frozenset[str]) -> str:
             "NVIDIA (CUDA) build.")
 
 
-def _warn_if_rocm_cannot_open_the_card() -> None:
-    """Said BEFORE a multi-gigabyte download that would end in "no GPU". AMD1."""
+def _windows_rocm_default() -> bool:
+    """Studio, not the owner, chose AMD's Windows ROCm build here. AMD2."""
 
+    try:
+        from modules.platform_selection import PLATFORM_DEFAULT, ROCM, WINDOWS
+
+        selection = torch_selection()
+    except Exception:  # noqa: BLE001 - unanswerable means "no", the old path
+        return False
+    return (selection.acceleration_family == ROCM and selection.platform_family == WINDOWS
+            and selection.source == PLATFORM_DEFAULT)
+
+
+def _warn_if_rocm_cannot_open_the_card() -> None:
+    """Said BEFORE a multi-gigabyte download that would end in "no GPU". AMD1.
+
+    Linux only: /dev/kfd is the Linux driver's device. Windows has none.
+    """
+
+    if not sys.platform.startswith("linux"):
+        return
     try:
         from modules.accelerator_probe import kfd_accessible
 
@@ -201,6 +248,84 @@ def _warn_if_rocm_cannot_open_the_card() -> None:
         print("  Note: /dev/kfd is missing, so the amdgpu driver is not running "
               "for compute.\n"
               "  Studio will install anyway; generation needs that driver.", flush=True)
+
+
+#: Run by the venv's interpreter after step one on Windows. AMD's own detector
+#: (`rocm-bootstrap`, MIT) reads the chip through `clinfo`; the copy the ROCm
+#: runtime just installed is put first on PATH, so no driver tool is assumed.
+#: AMD's `ROCM_BOOTSTRAP_FORCE_GFX_ARCH=gfx1200` overrides detection.
+_DETECT_PROBE = (
+    "import os, sysconfig\n"
+    "bin = os.path.join(sysconfig.get_paths()['purelib'], '_rocm_sdk_core', 'bin')\n"
+    "os.environ['PATH'] = bin + os.pathsep + os.environ.get('PATH', '')\n"
+    "from rocm_bootstrap.detect import main\n"
+    "main(['--unique'])\n"
+)
+
+
+def detect_rocm_targets(interpreter: Path,
+                        runner: Callable[..., subprocess.CompletedProcess]) -> list[str]:
+    """The AMD chips (`gfx1200`, ...) the installed ROCm runtime sees. AMD2."""
+
+    import re
+
+    try:
+        done = runner([str(interpreter), "-c", _DETECT_PROBE],
+                      capture_output=True, text=True, check=False, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if getattr(done, "returncode", 1) != 0:
+        return []
+    found = []
+    for line in (getattr(done, "stdout", "") or "").splitlines():
+        name = line.strip().lower()
+        if re.fullmatch(r"gfx[0-9a-f]{3,4}", name) and name not in found:
+            found.append(name)
+    return found
+
+
+def rocm_device_install_command(targets: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Step two's pip arguments for the supported chips, and the chips left out."""
+
+    from modules.platform_selection import (
+        ROCM_WINDOWS_DEVICE_TARGETS, rocm_windows_device_command)
+
+    supported = [t for t in targets if t in ROCM_WINDOWS_DEVICE_TARGETS]
+    skipped = [t for t in targets if t not in ROCM_WINDOWS_DEVICE_TARGETS]
+    if not supported:
+        return [], skipped
+    # One command for every chip: pip accepts several extras on one package.
+    first = rocm_windows_device_command(supported[0]).split()
+    if len(supported) > 1:
+        extras = ",".join(f"device-{t}" for t in supported)
+        first = [part.replace(f"[device-{supported[0]}]", f"[{extras}]") for part in first]
+    if first[:1] == ["pip"]:
+        first = first[1:]
+    return first, skipped
+
+
+def _install_rocm_kernels(interpreter: Path,
+                          runner: Callable[..., subprocess.CompletedProcess]) -> None:
+    """Step two on Windows: name the chip, then install its kernels. AMD2."""
+
+    targets = detect_rocm_targets(interpreter, runner)
+    if not targets:
+        raise BootstrapError(
+            "AMD's ROCm runtime is installed, but it could not see your AMD graphics card.\n"
+            "Update AMD Software: Adrenalin Edition to the newest version, restart the PC,\n"
+            f"then run {_launcher_name()} again. Setup continues from here.\n"
+            "(If you know your card's chip, set ROCM_BOOTSTRAP_FORCE_GFX_ARCH, e.g. gfx1200.)")
+    command, skipped = rocm_device_install_command(targets)
+    if not command:
+        raise BootstrapError(
+            f"AMD ships no PyTorch kernels for this card's chip ({', '.join(skipped)}),\n"
+            "so Studio cannot use it.")
+    if skipped:
+        print(f"  Note: no AMD kernels exist for {', '.join(skipped)}; that GPU will be "
+              "left out.", flush=True)
+    chips = ", ".join(t for t in targets if t not in skipped)
+    _run([str(interpreter), "-m", "pip"] + command,
+         f"Installing the kernels for your AMD card ({chips})", runner)
 
 
 def torch_install_command() -> list[str]:
@@ -447,7 +572,12 @@ def ensure(venv_dir: Path = VENV_DIR,
     if not requirements.is_file():
         raise BootstrapError(f"Requirements file is missing: {requirements}")
     replace_torch = _wants_rocm_replacement(state)
-    if (state.complete and not replace_torch
+    windows_rocm = _windows_rocm_default()
+    # AMD2: a Windows ROCm torch is only half an install until its chip's
+    # kernels are beside it (an interrupted step two, or a new card).
+    kernels_missing = (windows_rocm and state.torch_present and not replace_torch
+                       and not state.amd_devices)
+    if (state.complete and not replace_torch and not kernels_missing
             and requirements_satisfied(state.interpreter, requirements, run)):
         return False
 
@@ -481,10 +611,11 @@ def ensure(venv_dir: Path = VENV_DIR,
 
     if not state.torch_present or replace_torch:
         if replace_torch:
+            size = ROCM_WINDOWS_DOWNLOAD_NOTE if windows_rocm else ROCM_DOWNLOAD_NOTE
             print(f"  This computer has an AMD graphics card, but the installed "
                   f"PyTorch ({state.torch_version}) cannot use it. Replacing it "
                   "with PyTorch's ROCm build "
-                  f"({ROCM_DOWNLOAD_NOTE}).", flush=True)
+                  f"({size}).", flush=True)
         try:
             from modules.platform_selection import ROCM
 
@@ -499,6 +630,9 @@ def ensure(venv_dir: Path = VENV_DIR,
             pass
         _run([str(interpreter), "-m", "pip"] + torch_install_command(),
              "Installing Torch for your GPU", run)
+
+    if windows_rocm and (not state.torch_present or replace_torch or kernels_missing):
+        _install_rocm_kernels(interpreter, run)
 
     if requirements.is_file():
         _run([str(interpreter), "-m", "pip", "install", "-r", str(requirements)],

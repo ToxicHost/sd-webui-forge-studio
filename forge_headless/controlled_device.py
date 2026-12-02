@@ -44,7 +44,7 @@ MPS_BF16_MACOS = (14,)
 
 NO_ACCELERATOR_MESSAGE = (
     "Studio found no NVIDIA graphics card (CUDA), no AMD graphics card it can "
-    "use (ROCm, on Linux) and no Apple Silicon GPU (MPS) on this computer, so "
+    "use (ROCm) and no Apple Silicon GPU (MPS) on this computer, so "
     "it cannot generate images. Running on the processor alone is not "
     "supported: one picture would take many minutes."
 )
@@ -53,8 +53,15 @@ NO_ACCELERATOR_MESSAGE = (
 #: the wrong place. These say which of the three usual causes it is.
 AMD_WRONG_TORCH_MESSAGE = (
     "This computer has an AMD graphics card, but the installed PyTorch ({version}) "
-    "is not PyTorch's ROCm build, so it cannot use the card. Close Studio and "
-    "start it again with start-studio.sh: it replaces PyTorch with the ROCm build."
+    "is not the ROCm build, so it cannot use the card. Close Studio and "
+    "start it again with {launcher}: it replaces PyTorch with the ROCm build."
+)
+#: AMD2. Windows has no /dev/kfd; the driver is what decides.
+AMD_WINDOWS_NO_GPU_MESSAGE = (
+    "This computer has an AMD graphics card and AMD's ROCm build of PyTorch "
+    "({version}), but ROCm reports no usable GPU. Update AMD Software: Adrenalin "
+    "Edition to the newest version and restart the PC. If that does not help, "
+    "this card may not be one AMD's ROCm supports on Windows."
 )
 AMD_NO_ACCESS_MESSAGE = (
     "This computer has an AMD graphics card, but this user may not open "
@@ -78,19 +85,24 @@ AMD_UNSUPPORTED_MESSAGE = (
 def no_accelerator_message() -> str:
     """The sentence for "no device", naming the AMD cause when there is one."""
 
-    if not sys.platform.startswith("linux"):
+    linux = sys.platform.startswith("linux")
+    windows = sys.platform == "win32"
+    if not (linux or windows):
         return NO_ACCELERATOR_MESSAGE
     try:
         from modules.accelerator_probe import (
             AMD, NVIDIA, installed_torch_version, is_rocm_build, kfd_accessible,
-            linux_display_vendors)
+            linux_display_vendors, windows_display_vendors)
 
-        vendors = linux_display_vendors()
+        vendors = linux_display_vendors() if linux else windows_display_vendors()
         if AMD not in vendors or NVIDIA in vendors:
             return NO_ACCELERATOR_MESSAGE
         version = installed_torch_version() or "unknown"
         if not is_rocm_build(version):
-            return AMD_WRONG_TORCH_MESSAGE.format(version=version)
+            return AMD_WRONG_TORCH_MESSAGE.format(
+                version=version, launcher="start-studio.sh" if linux else "Start-Studio.bat")
+        if windows:
+            return AMD_WINDOWS_NO_GPU_MESSAGE.format(version=version)
         access = kfd_accessible()
         if access is None:
             return AMD_NO_DRIVER_MESSAGE
@@ -162,7 +174,7 @@ def initialize_device(authorization: ControlledLoadAuthorization) -> DeviceRepor
     raise HeadlessError(
         "CONTROLLED_LOAD_DEVICE_UNSUPPORTED",
         f"The engine selected a {kind!r} device. Studio supports NVIDIA (CUDA), "
-        "AMD on Linux (ROCm) and Apple Silicon (MPS) only.",
+        "AMD (ROCm) and Apple Silicon (MPS) only.",
     )
 
 

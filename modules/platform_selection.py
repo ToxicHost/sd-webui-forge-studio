@@ -55,6 +55,49 @@ CUDA_XFORMERS_SPEC = "xformers==0.0.35"
 ROCM_INDEX_URL = "https://download.pytorch.org/whl/rocm7.2"
 ROCM_TORCH_SPEC = "torch==2.11.0+rocm7.2 torchvision==0.26.0+rocm7.2"
 
+# AMD on Windows (AMD2): PyTorch publishes no ROCm wheels for Windows; AMD
+# does. Checked 2026-12-01 on AMD's stable index: torch 2.11.0+rocm10.0.0 and
+# torchvision 0.26.0+rocm10.0.0 for cp310-cp314 win_amd64 -- the SAME release
+# as every other platform. Two differences from Linux:
+#   * the base wheel carries no GPU kernels. It requires `rocm[libraries]`
+#     (the HIP runtime, ~0.9 GB) and `rocm-bootstrap` (AMD's MIT-licensed GPU
+#     detector); the kernels come from a per-chip extra, `torch[device-gfx1200]`.
+#     So the install is two steps, and the second needs the chip's name.
+#   * `--index-url`, not `--extra-index-url`: AMD's documented command. The
+#     index serves every dependency, and PyPI is never consulted for package
+#     names such as `rocm` that it does not own.
+ROCM_WINDOWS_INDEX_URL = "https://stable.repo.amd.com/rocm/whl-next/"
+ROCM_WINDOWS_TORCH_VERSION = "2.11.0+rocm10.0.0"
+ROCM_WINDOWS_TORCHVISION_VERSION = "0.26.0+rocm10.0.0"
+ROCM_WINDOWS_TORCH_SPEC = (f"torch=={ROCM_WINDOWS_TORCH_VERSION} "
+                           f"torchvision=={ROCM_WINDOWS_TORCHVISION_VERSION}")
+
+#: The chips torch 2.11.0+rocm10.0.0's wheel offers a `device-<gfx>` extra for
+#: (read from its METADATA, 2026-12-01). Anything else is refused with a
+#: sentence rather than installed and left to fail at the first Generate.
+ROCM_WINDOWS_DEVICE_TARGETS = frozenset({
+    "gfx1010", "gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032", "gfx1033",
+    "gfx1034", "gfx1035", "gfx1036", "gfx1100", "gfx1101", "gfx1102", "gfx1103",
+    "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1200", "gfx1201",
+    "gfx908", "gfx90a",
+})
+
+
+def rocm_windows_device_command(target: str, environ: Mapping[str, str] | None = None) -> str:
+    """Step two on Windows: the kernels for one chip, from AMD's index. AMD2.
+
+    Raises ValueError for a chip AMD ships no kernels for.
+    """
+
+    env = os.environ if environ is None else environ
+    name = str(target or "").strip().lower()
+    if name not in ROCM_WINDOWS_DEVICE_TARGETS:
+        raise ValueError(name)
+    index_url = env.get("TORCH_INDEX_URL") or ROCM_WINDOWS_INDEX_URL
+    return (f"pip install torch[device-{name}]=={ROCM_WINDOWS_TORCH_VERSION} "
+            f"torchvision[device-{name}]=={ROCM_WINDOWS_TORCHVISION_VERSION} "
+            f"--index-url {index_url}")
+
 # Apple Silicon default: the SAME release as the CUDA pin, from plain PyPI.
 # Verified 2026-10-18 by resolving against PyPI for macosx_*_arm64 / cp313
 # (Evidence/mac-phase1/macos-arm64-wheels.json): torch-2.11.0 ships
@@ -131,12 +174,12 @@ def acceleration_family(family: str, machine: str,
 
     normalized_machine = str(machine or "").strip().casefold()
     vendors = frozenset(gpu_vendors or ())
+    amd_only = "amd" in vendors and "nvidia" not in vendors
     if family == WINDOWS:
-        return CUDA
+        # AMD2: the same rule on Windows, from the registry's display adapters.
+        return ROCM if amd_only else CUDA
     if family == LINUX:
-        if "amd" in vendors and "nvidia" not in vendors:
-            return ROCM
-        return CUDA
+        return ROCM if amd_only else CUDA
     if family == MACOS:
         if normalized_machine in ARM64_MACHINES:
             return MPS
@@ -188,6 +231,22 @@ def select_torch_command(
             index_url=index_url,
             supported=True,
             reason="Retained CUDA default for this platform.",
+        )
+
+    if acceleration == ROCM and family == WINDOWS:
+        index_url = override_index or ROCM_WINDOWS_INDEX_URL
+        return TorchSelection(
+            platform_family=family,
+            machine=str(machine or ""),
+            acceleration_family=ROCM,
+            source=PLATFORM_DEFAULT,
+            # Step one only: torch, torchvision and the ROCm runtime. The
+            # chip's kernels follow once the runtime can name the chip
+            # (`rocm_windows_device_command`).
+            command=f"pip install {ROCM_WINDOWS_TORCH_SPEC} --index-url {index_url}",
+            index_url=index_url,
+            supported=True,
+            reason="AMD graphics on Windows: AMD's ROCm build of the pinned release.",
         )
 
     if acceleration == ROCM:

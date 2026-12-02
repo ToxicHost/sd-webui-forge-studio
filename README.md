@@ -286,9 +286,26 @@ online only for:
   Not yet tested on a real Mac.
 - **Linux (NVIDIA):** an [experimental Docker setup](packaging/docker/README.md).
   Not yet tested end to end.
-- **Linux (AMD):** experimental, not yet run on a real card. See
+- **Linux (AMD):** experimental; runs on an RX 9060 XT. See
   [Linux with an AMD card](#linux-with-an-amd-card) below.
-- AMD on Windows, and Intel GPUs, aren't supported yet.
+- **Windows (AMD):** experimental, not yet run on a real card. See
+  [Windows with an AMD card](#windows-with-an-amd-card) below.
+- Intel GPUs aren't supported yet.
+
+### Windows with an AMD card
+
+Install as usual, with the installer or `Start-Studio.bat`. When the PC has an
+AMD graphics card and no NVIDIA one, Studio installs AMD's ROCm build of
+PyTorch instead of the NVIDIA one. It's about 1.7 GB to download, and setup
+says what it found before it starts. It needs:
+
+- a card AMD publishes PyTorch kernels for: the Radeon RX 6000, 7000 and 9000
+  series, and Ryzen processors with Radeon graphics (setup refuses others
+  with a message);
+- the newest **AMD Software: Adrenalin Edition** driver.
+
+If setup says ROCm can't see your card, update the driver, restart the PC and
+run Studio again.
 
 ### Linux with an AMD card
 

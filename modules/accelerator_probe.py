@@ -57,6 +57,71 @@ def linux_display_vendors(sys_root: str | os.PathLike[str] = "/sys") -> frozense
     return frozenset(found)
 
 
+#: Windows' display-adapter device class. Each numbered subkey is one adapter
+#: the system knows a driver for; `MatchingDeviceId` names its PCI vendor.
+_WINDOWS_DISPLAY_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+
+
+def _windows_matching_ids() -> list[str]:
+    """`pci\\ven_1002&dev_7590...` for each display adapter. Never raises."""
+
+    try:
+        import winreg  # Windows only; absent elsewhere
+    except ImportError:
+        return []
+    ids: list[str] = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _WINDOWS_DISPLAY_CLASS)
+    except OSError:
+        return []
+    with root:
+        index = 0
+        while True:
+            try:
+                name = winreg.EnumKey(root, index)
+            except OSError:
+                break
+            index += 1
+            if not name.isdigit():
+                continue
+            try:
+                with winreg.OpenKey(root, name) as adapter:
+                    value, _kind = winreg.QueryValueEx(adapter, "MatchingDeviceId")
+            except OSError:
+                continue
+            ids.append(str(value))
+    return ids
+
+
+def windows_display_vendors(matching_ids: list[str] | None = None) -> frozenset[str]:
+    """The same answer as `linux_display_vendors`, from Windows' registry. AMD2.
+
+    Read with `winreg` (standard library): no WMI, no PowerShell, no process.
+    `matching_ids` is for tests. Empty means "could not tell".
+    """
+
+    ids = _windows_matching_ids() if matching_ids is None else matching_ids
+    found: set[str] = set()
+    for value in ids:
+        lowered = str(value).lower()
+        for pci, vendor in _VENDORS.items():
+            if f"ven_{pci[2:]}" in lowered:
+                found.add(vendor)
+    return frozenset(found)
+
+
+def display_vendors() -> frozenset[str]:
+    """This machine's display vendors, on Linux or Windows; empty elsewhere."""
+
+    import sys
+
+    if sys.platform.startswith("linux"):
+        return linux_display_vendors()
+    if os.name == "nt":
+        return windows_display_vendors()
+    return frozenset()
+
+
 def amd_vram_bytes(sys_root: str | os.PathLike[str] = "/sys") -> list[int]:
     """VRAM of each AMD card the `amdgpu` driver has bound, largest first.
 
@@ -126,9 +191,11 @@ __all__ = (
     "INTEL",
     "NVIDIA",
     "amd_vram_bytes",
+    "display_vendors",
     "installed_torch_version",
     "is_rocm_build",
     "kfd_accessible",
     "linux_display_vendors",
     "torch_is_rocm",
+    "windows_display_vendors",
 )

@@ -3,6 +3,20 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio runs on Windows with an NVIDIA GPU.
 
+## 1.0.3: AMD cards on Windows (experimental) — 2026-12-01
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and start it again.
+
+- On a Windows PC with an AMD graphics card and no NVIDIA one, setup now
+  installs AMD's ROCm build of PyTorch and the kernels for your card, instead
+  of the NVIDIA build. It's about 1.7 GB to download. A copy that already has
+  the NVIDIA build switches over at its next start. It needs the newest AMD
+  Software: Adrenalin Edition driver. Not yet run on a real AMD card under
+  Windows. See "Windows with an AMD card" in the README.
+- If Studio crashes while starting, `Start-Studio.bat` now keeps its window
+  open, so you can read the error. Before, the window closed at once.
+
 ## 1.0.2: Fresh installs work again — 2026-11-30
 
 1.0.1 broke new installs: setting up a new copy (the Windows installer, or
