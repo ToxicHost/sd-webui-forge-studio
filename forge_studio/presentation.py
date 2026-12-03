@@ -3137,6 +3137,10 @@ class _StudioHTTPServer(ThreadingHTTPServer):
             # a live handle keeps the file locked, so a harness that restarts
             # Studio in the same directory would fail to open it again.
             gallery.close()
+        # F2. Stop listening to Folio's requests with the server.
+        folio = getattr(self, "folio_requests", None)
+        if folio is not None:
+            folio.stop_keepalive()
         super().server_close()
 
 
@@ -4013,6 +4017,10 @@ class _StudioRequestHandler(BaseHTTPRequestHandler):
                 found = getattr(self.server, "folio_requests", None)
                 if found is None:
                     found = FolioRequests()
+                    # From the page's first poll on, the server keeps
+                    # listening on its own, so Folio's "Ask Studio" stays
+                    # offered while Studio's tab is in the background.
+                    found.start_keepalive()
                     self.server.folio_requests = found
         return found
 

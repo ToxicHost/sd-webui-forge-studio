@@ -3,6 +3,20 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio runs on Windows with an NVIDIA GPU.
 
+## 1.0.5: Folio requests are easier to see — 2026-12-02
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and start it again.
+
+- A new Folio request now shows a message and opens the list. When a picture
+  made for it is done, a message offers to send it to Folio.
+- Two settings in Settings > Generation, both off unless you turn them on:
+  send the first result back to Folio automatically, and accept Folio's
+  requests automatically (Studio generates them one at a time and sends the
+  first picture back).
+- A request's negative prompt and seed, when Folio sends them, are filled in
+  too.
+
 ## 1.0.4: Picture requests from Folio — 2026-12-02
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,

@@ -1964,6 +1964,21 @@
                     </div>
                     <div class="settings-item-control"><div class="toggle-track" id="toggleAdColorMatch"><div class="toggle-knob"></div></div></div>
                   </div>
+                  <!-- F2. Offered only where Folio is installed (app.js FolioRequests.render). -->
+                  <div class="settings-item" id="folioSettingAutoSend" hidden data-setting-key="toggleFolioAutoSend" data-setting-search="folio send result back automatically request picture frame">
+                    <div class="settings-item-copy">
+                      <span class="settings-item-title" data-i18n="settings.folio.autoSend">Folio: send the first result back automatically</span>
+                      <p class="settings-item-description" data-i18n="settings.folio.autoSend.description">When a picture made for a Folio request finishes, it goes straight to Folio. Off by default: Studio asks you first.</p>
+                    </div>
+                    <div class="settings-item-control"><div class="toggle-track" id="toggleFolioAutoSend"><div class="toggle-knob"></div></div></div>
+                  </div>
+                  <div class="settings-item" id="folioSettingAutoAccept" hidden data-setting-key="toggleFolioAutoAccept" data-setting-search="folio accept requests automatically generate picture frame">
+                    <div class="settings-item-copy">
+                      <span class="settings-item-title" data-i18n="settings.folio.autoAccept">Folio: accept requests automatically</span>
+                      <p class="settings-item-description" data-i18n="settings.folio.autoAccept.description">When Folio asks for a picture and nothing is generating, Studio fills in the prompt and size, generates, and sends the first result back. It replaces what is in the prompt. Off by default.</p>
+                    </div>
+                    <div class="settings-item-control"><div class="toggle-track" id="toggleFolioAutoAccept"><div class="toggle-knob"></div></div></div>
+                  </div>
                 </div>
               </section>
               <section class="settings-card" data-settings-section="live-preview">

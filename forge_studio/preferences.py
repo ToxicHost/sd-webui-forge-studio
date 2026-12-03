@@ -104,6 +104,11 @@ PREFERENCE_KEYS = frozenset({
     "auto_unload",
     "component_memory",
     "education",
+    # F2 (owner, 2026-12-02). Settings > Generation, offered where Folio is
+    # installed: send a request's first result back by itself; accept
+    # requests by itself (which also sends back). Both off by default.
+    "folio_auto_accept",
+    "folio_auto_send",
     "gal_send_prompt_version",
     "gallery_folder",
     # BM1. Settings > Generation > Generate mode: "queue" (one picture per
@@ -161,6 +166,8 @@ PREFERENCE_SHAPES: dict[str, Any] = {
     "auto_unload": dict,
     "component_memory": dict,
     "education": dict,
+    "folio_auto_accept": bool,
+    "folio_auto_send": bool,
     "gal_send_prompt_version": ("resolved", "raw"),
     "gallery_folder": str,
     "generation_mode": ("queue", "batch"),

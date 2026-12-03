@@ -5323,6 +5323,11 @@ async function doGenerate(overrides = {}) {
         _i18n("toast.job.queued", "Job queued") + ": " + submitted.job_id,
         "info",
       );
+      // F2. Lets a Folio request in use claim this job's picture.
+      if (submitted && submitted.job_id) {
+        document.dispatchEvent(new CustomEvent("studio:job-submitted",
+          { detail: { jobId: String(submitted.job_id) } }));
+      }
       // OF1. Non-fatal: the job runs, saved to the default folder, and the
       // owner is told why their folder was not used -- the Extension's
       // `result.notice` (frontend/app.js:2634-2635).
@@ -6690,8 +6695,43 @@ const FolioRequests = {
   _timer: null,
   _polling: false,
   _sending: false,
+  _seen: new Set(),       // request ids already announced
+  _answered: new Set(),   // request ids a picture was sent for
+  _jobs: new Map(),       // job id -> { id, label }: submitted while a request was in use
+  _running: false,        // a job is running (studio:generation-running-changed)
+  _autoTaking: false,
 
-  init() {
+  // Owner, 2026-12-02: two settings, both off by default. Accepting
+  // automatically implies sending the first result back.
+  _autoAccept() { return window.Prefs?.get("folio_auto_accept", false) === true; },
+  _autoSend() { return this._autoAccept() || window.Prefs?.get("folio_auto_send", false) === true; },
+
+  async init() {
+    try { await window.Prefs?.load(); } catch (_) {}
+    for (const [id, key] of [["toggleFolioAutoSend", "folio_auto_send"],
+                             ["toggleFolioAutoAccept", "folio_auto_accept"]]) {
+      const toggle = document.getElementById(id);
+      if (!toggle) continue;
+      toggle.classList.toggle("on", window.Prefs?.get(key, false) === true);
+      // After the generic `.toggle-track` handler has flipped the class.
+      toggle.addEventListener("click", () => setTimeout(() => {
+        window.Prefs?.set(key, toggle.classList.contains("on"));
+        if (key === "folio_auto_accept") this._maybeAutoAccept();
+      }, 0));
+    }
+    // A job submitted while a request is in use is that request's job, so
+    // its picture -- and only its picture -- goes back to Folio.
+    document.addEventListener("studio:job-submitted", (e) => {
+      const jobId = e.detail && e.detail.jobId;
+      if (jobId && this.active) this._jobs.set(String(jobId), { ...this.active });
+    });
+    document.addEventListener("studio:result-delivered", (e) => {
+      this._onDelivered(String((e.detail && e.detail.jobId) || ""));
+    });
+    document.addEventListener("studio:generation-running-changed", (e) => {
+      this._running = !!(e.detail && e.detail.running);
+      if (!this._running) this._maybeAutoAccept();
+    });
     document.getElementById("folioRequestsToggle")?.addEventListener("click", () => {
       this.open = !this.open;
       this.render();
@@ -6717,12 +6757,13 @@ const FolioRequests = {
     this._timer = setTimeout(() => this.poll(), ms);
   },
 
-  // Every 4 s while Folio answers, 20 s while it is closed or too old for
-  // requests, and never again on a machine where Folio has never run. A
-  // hidden tab skips its turn; showing it again polls at once.
+  // Every 4 s while Folio answers (10 s in a background tab, which the
+  // browser may slow further), 20 s while it is closed or too old for
+  // requests, and never again on a machine where Folio has never run.
+  // Folio's "Ask Studio" item does not depend on this: the server lists on
+  // its own (`FolioRequests.start_keepalive`). Showing the tab polls at once.
   async poll() {
     if (this._polling) return;
-    if (document.hidden) { this._schedule(4000); return; }
     this._polling = true;
     let reply = null;
     try { reply = await API.get("/studio/folio/requests"); } catch (_) { reply = null; }
@@ -6734,11 +6775,31 @@ const FolioRequests = {
     if (state === "ready" && this.active && !this.requests.some(r => r.id === this.active.id)) {
       this.active = null;
     }
+    // A request appearing for the first time is announced once, and the list
+    // opens -- the bar alone was easy to miss (owner, 2026-12-02). With
+    // automatic accepting on, `_maybeAutoAccept` says what it is doing instead.
+    const fresh = this.requests.filter(r => !this._seen.has(r.id));
+    fresh.forEach(r => this._seen.add(r.id));
+    if (fresh.length && !this._autoAccept()) {
+      this.open = true;
+      showToast(fresh.length === 1
+        ? _i18n("folio.requests.arrived", "Folio asked for a picture: “{label}”",
+            { label: fresh[0].label || _i18n("folio.requests.untitled", "Untitled frame") })
+        : _i18n("folio.requests.arrivedMany", "Folio asked for {n} pictures", { n: fresh.length }),
+        "info");
+    }
     this.render();
-    if (state !== "absent") this._schedule(state === "ready" ? 4000 : 20000);
+    if (state !== "absent") this._schedule(state !== "ready" ? 20000 : document.hidden ? 10000 : 4000);
+    this._maybeAutoAccept();
   },
 
   render() {
+    // The two settings are offered where Folio is installed, like Send to Folio.
+    const installed = this.state !== "absent" && this.state !== "off";
+    for (const id of ["folioSettingAutoSend", "folioSettingAutoAccept"]) {
+      const row = document.getElementById(id);
+      if (row) row.hidden = !installed;
+    }
     const box = document.getElementById("folioRequests");
     if (!box) return;
     const count = this.requests.length;
@@ -6773,18 +6834,26 @@ const FolioRequests = {
       + `</div>`;
   },
 
-  use(id) {
+  /** Fill the prompt, size and any optional fields from one request. Returns
+   *  true when it was applied. `quiet` skips the toast (automatic accepting
+   *  says its own). */
+  use(id, quiet = false) {
     const req = this.requests.find(r => r.id === id);
-    if (!req) return;
+    if (!req) return false;
     if (State.generating) {
       showToast(_i18n("folio.requests.busy", "Wait for the current generation to finish."), "info");
-      return;
+      return false;
     }
-    const prompt = document.getElementById("paramPrompt");
-    if (prompt) {
-      prompt.value = req.prompt || "";
-      prompt.dispatchEvent(new Event("input", { bubbles: true }));
-    }
+    const fill = (elementId, value) => {
+      const el = document.getElementById(elementId);
+      if (!el) return;
+      el.value = value;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    fill("paramPrompt", req.prompt || "");
+    // Optional fields: only what Folio sent is touched.
+    if (typeof req.negative_prompt === "string") fill("paramNeg", req.negative_prompt);
+    if (Number.isInteger(req.seed)) fill("paramSeed", String(req.seed));
     const wEl = document.getElementById("paramWidth");
     const hEl = document.getElementById("paramHeight");
     if (wEl && hEl) {
@@ -6804,7 +6873,72 @@ const FolioRequests = {
     this.active = { id: req.id, label: req.label || "" };
     this.open = false;
     this.render();
-    showToast(_i18n("folio.requests.using", "Prompt and size set from Folio. Press Generate when ready."), "info");
+    if (!quiet) {
+      showToast(_i18n("folio.requests.using", "Prompt and size set from Folio. Press Generate when ready."), "info");
+    }
+    return true;
+  },
+
+  /** "Accept requests automatically": the oldest request, when nothing is
+   *  generating and no request is in use. A Generate that is refused (no
+   *  model, say) leaves the request in use, so this waits for the owner
+   *  rather than retrying every poll. */
+  async _maybeAutoAccept() {
+    if (!this._autoAccept() || this.state !== "ready" || this.active
+        || this._running || State.generating || this._autoTaking) return;
+    const req = this.requests.find(r => !this._answered.has(r.id));
+    if (!req) return;
+    this._autoTaking = true;
+    try {
+      if (!this.use(req.id, true)) return;
+      await doGenerate();
+      // Said after Generate's own "Job queued", which would replace it; a
+      // refused Generate has already said why.
+      if ([...this._jobs.values()].some(job => job.id === req.id)) {
+        showToast(_i18n("folio.requests.autoTaking", "Folio asked for “{label}”. Generating it now.",
+          { label: req.label || _i18n("folio.requests.untitled", "Untitled frame") }), "info");
+      }
+    } finally {
+      this._autoTaking = false;
+    }
+  },
+
+  /** A job made for a request delivered its picture: send it back, or offer to. */
+  _onDelivered(jobId) {
+    const target = this._jobs.get(jobId);
+    if (!target) return;
+    this._jobs.delete(jobId);
+    if (this._answered.has(target.id)) return;
+    // Picture 1 of the job: a batch's later pictures are `<job>-2`, ...
+    const entry = (State.sessionEntries || []).find(e => e.entryId === jobId);
+    if (!this._handleOf(entry)) return;
+    if (this._autoSend()) this._send(target, entry);
+    else this._readyToast(target, entry);
+  },
+
+  /** A toast that stays until used or closed, with a Send button. */
+  _readyToast(target, entry) {
+    document.querySelectorAll(".folio-toast").forEach(t => t.remove());
+    const el = document.createElement("div");
+    el.className = "folio-toast";
+    el.setAttribute("role", "status");
+    const text = document.createElement("span");
+    text.textContent = _i18n("folio.requests.ready", "Picture ready for “{label}”",
+      { label: target.label || _i18n("folio.requests.untitled", "Untitled frame") });
+    const send = document.createElement("button");
+    send.type = "button";
+    send.className = "folio-toast-send";
+    send.textContent = _i18n("folio.requests.sendNow", "Send to Folio");
+    send.addEventListener("click", () => { el.remove(); this._send(target, entry); });
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "folio-toast-close";
+    close.textContent = "×";
+    close.title = _i18n("folio.requests.close", "Close");
+    close.addEventListener("click", () => el.remove());
+    el.append(text, send, close);
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 30000);
   },
 
   async dismiss(id) {
@@ -6844,12 +6978,15 @@ const FolioRequests = {
     }
   },
 
-  async sendSelected() {
+  sendSelected() {
     const entry = State.sessionEntries && State.sessionEntries[State.selectedOutputIdx];
+    if (this.active) this._send(this.active, entry);
+  },
+
+  async _send(target, entry) {
     const handle = this._handleOf(entry);
-    if (!this.active || !handle || this._sending) return;
+    if (!target || !handle || this._sending || this._answered.has(target.id)) return;
     const btn = document.getElementById("outputToFolio");
-    const target = this.active;
     this._sending = true;
     if (btn) btn.disabled = true;
     let reply = null;
@@ -6864,9 +7001,11 @@ const FolioRequests = {
     if (reply && reply.ok) {
       showToast(_i18n("folio.requests.sent", "Sent to Folio for “{label}”",
         { label: target.label || _i18n("folio.requests.untitled", "Untitled frame") }), "success");
+      this._answered.add(target.id);
       this.requests = this.requests.filter(r => r.id !== target.id);
       if (this.active && this.active.id === target.id) this.active = null;
       this.render();
+      this._maybeAutoAccept();
     } else {
       showToast((reply && reply.error) || _i18n("gallery.toast.folioFailed", "Couldn't send to Folio"), "error");
     }

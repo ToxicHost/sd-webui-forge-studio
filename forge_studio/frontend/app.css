@@ -3053,6 +3053,23 @@ input[type="color"]:focus-visible { outline: 2px solid var(--accent); outline-of
 .output-section > .output-folio-row { padding-top: 0; }
 .output-actions #outputToFolio { color: var(--text-2); }
 
+/* F2. The "picture ready" toast: stays until used or closed, unlike .toast. */
+.folio-toast {
+  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 8px 6px 16px; border-radius: var(--radius); z-index: 101;
+  font-size: 12px; font-family: var(--font);
+  background: var(--accent-dim); color: var(--accent); border: 1px solid var(--accent-mid);
+  animation: toastIn 0.3s ease;
+}
+.folio-toast button {
+  font-family: var(--font); font-size: 11px; cursor: pointer;
+  border-radius: var(--radius-sm); border: 1px solid var(--accent-mid);
+}
+.folio-toast-send { background: var(--accent); color: var(--bg-input); padding: 3px 10px; }
+.folio-toast-close { background: none; color: var(--accent); padding: 1px 6px; border-color: transparent; }
+.settings-item[hidden] { display: none; }
+
 /* F2. Folio's picture requests, above the prompt. */
 .folio-requests[hidden], .folio-requests-list[hidden] { display: none; }
 .folio-requests {

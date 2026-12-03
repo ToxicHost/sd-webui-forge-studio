@@ -260,11 +260,15 @@ REQUESTS_FEATURE = "requests"
 MAX_REQUESTS = 100
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _POLL_TIMEOUT = 3.0
+#: Folio shows its "Ask Studio" item for 30 s after the last listing.
+KEEPALIVE_SECONDS = 10.0
 #: F1's 64 KB reply cap would cut a full queue of long prompts mid-JSON.
 _LIST_MAX_BYTES = 2 * 1024 * 1024
 _MAX_PROMPT = 8000
 _MAX_LABEL = 200
 _MAX_SIDE = 100_000
+#: -1 is "random", as in Studio's own seed field; 32 bits above it.
+_MIN_SEED, _MAX_SEED = -1, 2**32 - 1
 
 
 class _Unsupported(Exception):
@@ -306,7 +310,7 @@ def _requests_from(reply: Any) -> list[dict[str, Any]]:
                 or width is None or height is None:
             continue
         prompt, label, created = item.get("prompt"), item.get("label"), item.get("created")
-        requests.append({
+        entry: dict[str, Any] = {
             "id": identifier,
             "prompt": prompt[:_MAX_PROMPT] if isinstance(prompt, str) else "",
             "label": label[:_MAX_LABEL] if isinstance(label, str) else "",
@@ -314,7 +318,17 @@ def _requests_from(reply: Any) -> list[dict[str, Any]]:
             "height": height,
             "created": created if isinstance(created, (int, float))
             and not isinstance(created, bool) else None,
-        })
+        }
+        # Optional fields (2026-12-02, owner: "the request needs to include
+        # everything it needs"). Passed on only when Folio sends them and
+        # they are well-formed; a bad one is dropped, never the request.
+        negative = item.get("negative_prompt")
+        if isinstance(negative, str):
+            entry["negative_prompt"] = negative[:_MAX_PROMPT]
+        seed = item.get("seed")
+        if isinstance(seed, int) and not isinstance(seed, bool) and _MIN_SEED <= seed <= _MAX_SEED:
+            entry["seed"] = seed
+        requests.append(entry)
     return requests
 
 
@@ -336,6 +350,37 @@ class FolioRequests:
         self._client = FolioClient(self._folder, request)
         self._signature: tuple[int, int] | None = None
         self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._keepalive: threading.Thread | None = None
+
+    # -- listening -----------------------------------------------------------
+
+    def start_keepalive(self, interval: float = KEEPALIVE_SECONDS) -> None:
+        """List Folio's requests every `interval` seconds while Studio runs.
+
+        Folio offers "Ask Studio for a picture" only while some program has
+        listed its requests in the last 30 seconds (Folio's handshake,
+        section 5, 2026-12-02). The page's own poll cannot be relied on for
+        that: the owner is in Folio's window when they ask, and a browser
+        slows a background tab's timers to as little as once a minute. A
+        machine without Folio costs one directory check per interval.
+        """
+
+        if self._keepalive is not None:
+            return
+
+        def run() -> None:
+            while not self._stop.wait(interval):
+                try:
+                    self.status()
+                except Exception:  # noqa: BLE001 - listening never takes Studio down
+                    pass
+
+        self._keepalive = threading.Thread(target=run, name="folio-requests", daemon=True)
+        self._keepalive.start()
+
+    def stop_keepalive(self) -> None:
+        self._stop.set()
 
     # -- the launcher ------------------------------------------------------
 
