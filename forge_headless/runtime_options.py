@@ -283,6 +283,19 @@ def capabilities() -> tuple[Capability, ...]:
     return tuple(found)
 
 
+def _pinning_by_default() -> bool:
+    """Whether AUTO pins offloaded weights in RAM on this OS. PIN1.
+
+    Off on Linux: Neo's `memory_management.py:1458-1461` lets pinning take 95%
+    of RAM there, which cannot be swapped out -- a reported 62 GB machine lost
+    its desktop session to the OOM killer at the first generation, and
+    `--no-pin-shared-memory` fixed it. ComfyUI's answer to the same bug is
+    also to turn pinning off. Source review: PIN1-linux-pinned-memory.md.
+    """
+
+    return not sys.platform.startswith("linux")
+
+
 def _rocm_build() -> bool:
     """Whether the installed torch is a ROCm build. Metadata only, no import."""
 
@@ -398,7 +411,11 @@ def resolve(config: Any = None,
         mode=mode,
         attention=attention,
         cuda_malloc=flag("cuda_malloc", True),
-        pin_shared_memory=flag("pin_shared_memory", True),
+        # PIN1: not on Linux. Neo caps pinning at 95% of RAM there (45% on
+        # Windows), page-locked memory cannot be swapped, and a 62 GB machine
+        # was OOM-killed out of its desktop session at the first generation.
+        # `--pin-shared-memory` still turns it on.
+        pin_shared_memory=flag("pin_shared_memory", _pinning_by_default()),
         fast_fp16=flag("fast_fp16", False),
         autotune=flag("autotune", False),
         # Not gated on a CUDA capability: the tile loop runs wherever torch

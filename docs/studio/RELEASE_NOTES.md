@@ -3,6 +3,17 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio runs on Windows with an NVIDIA GPU.
 
+## 1.0.6: Linux no longer locks most of the RAM — 2026-12-03
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and start it again.
+
+- On Linux, Studio no longer pins model weights in RAM by default. Pinned
+  memory could take up to 95% of RAM and can't be swapped out, which on one
+  machine got the whole desktop session killed at the first generation. To
+  turn it back on, start Studio with `--pin-shared-memory`. Windows and Mac
+  are unchanged.
+
 ## 1.0.5: Folio requests are easier to see — 2026-12-02
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
