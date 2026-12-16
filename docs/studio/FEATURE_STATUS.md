@@ -55,6 +55,7 @@ names what was checked, not a certification of every model or setting.
 | Area | Status |
 |---|---|
 | Mac (Apple Silicon) | Built and tested on Windows with simulated Mac devices; not yet run on a real Mac. See [MAC_INSTALL.md](MAC_INSTALL.md). |
+| NVIDIA on Linux | Experimental. `start-studio.sh` sets Studio up without Docker. Installs and generates on an RTX 3090 (one user). See the README. |
 | Linux/NVIDIA Docker | Experimental [setup supplied](../../packaging/docker/README.md); config and native adapter checks only. Image build, GPU passthrough and container generation have not been run end to end. |
 | AMD on Linux | Experimental. `start-studio.sh` installs PyTorch's ROCm build (2.11, ROCm 7.2) when the computer has an AMD card and no NVIDIA one; Settings > Performance & VRAM > GPU lists AMD cards. Installs and generates on an RX 9060 XT (one tester). On 16 GB of system RAM, Hires with Auto Detail can run out of memory and fall back to a slow tiled VAE. See the README. |
 | AMD on Windows | Experimental. Setup installs AMD's ROCm build of PyTorch (2.11, ROCm 10.0) and the kernels for the detected chip when the PC has an AMD card and no NVIDIA one. Not yet run on a real AMD card. See the README. |

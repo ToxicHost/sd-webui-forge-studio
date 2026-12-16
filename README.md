@@ -284,8 +284,8 @@ online only for:
 
 - **Mac (Apple Silicon):** [Mac install guide](docs/studio/MAC_INSTALL.md).
   Not yet tested on a real Mac.
-- **Linux (NVIDIA):** an [experimental Docker setup](packaging/docker/README.md).
-  Not yet tested end to end.
+- **Linux (NVIDIA):** experimental; one user runs it on an RTX 3090. See
+  [Linux with an NVIDIA card](#linux-with-an-nvidia-card) below.
 - **Linux (AMD):** experimental; runs on an RX 9060 XT. See
   [Linux with an AMD card](#linux-with-an-amd-card) below.
 - **Windows (AMD):** experimental, not yet run on a real card. See
@@ -306,6 +306,30 @@ says what it found before it starts. It needs:
 
 If setup says ROCm can't see your card, update the driver, restart the PC and
 run Studio again.
+
+### Linux with an NVIDIA card
+
+You don't need Docker. You need:
+
+- NVIDIA driver 580 or newer (`nvidia-smi` shows yours);
+- Python 3.13, 3.12 or 3.11 with its venv package (on Ubuntu or Debian,
+  `sudo apt install python3.12-venv`), and Git.
+
+Then:
+
+```sh
+git clone --depth 1 --branch main https://github.com/ToxicHost/sd-webui-forge-studio.git ~/Forge-Studio
+cd ~/Forge-Studio
+sh start-studio.sh
+```
+
+The first start downloads several GB. When it's done, Studio opens in your
+browser. After that, run `sh start-studio.sh` to start Studio.
+
+There is also a [Docker setup](packaging/docker/README.md), not yet tested end
+to end. It needs the NVIDIA Container Toolkit as well as the driver. Without it,
+Docker says `could not select device driver "nvidia"`, even when `nvidia-smi`
+works.
 
 ### Linux with an AMD card
 
