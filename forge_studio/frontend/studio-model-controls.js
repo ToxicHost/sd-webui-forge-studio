@@ -83,7 +83,7 @@
     model: { state: "unknown" },
     jobs: [],
     //: The owner-facing queue, straight from /api/queue. Kept separate from
-    //: `jobs` -- that flat list is every job this process has seen and is the
+    //: `jobs` -- that flat list is the bounded job history and is the
     //: diagnostic read; this one is what the panel renders.
     queue: { running: null, queued: [], recent: [], queue_depth: 0 },
     // Affirmed only by a successful state poll. Starting false means a
@@ -117,6 +117,7 @@
     // job_id -> true once its result has been added to the session
     // registry, so the poll never adds the same result twice.
     delivered: new Map(),
+    refreshingJobs: false,
     // The last lifecycle state and load count ANNOUNCED to the page, so a
     // transition is announced once rather than every 1500 ms. `loads` starts
     // at -1 because 0 is a real value on a cold server.
@@ -521,7 +522,6 @@
       }
       return false;
     }
-    state.delivered.set(job.job_id, true);
     const S = window.State;
     if (!S || !Array.isArray(S.sessionEntries)) return false;
     // BM1. Every picture of a Batch-mode job, in order; the one result of any
@@ -545,7 +545,7 @@
         source: "studio-result",
         canDeleteFile: false,
         url,
-        thumbUrl: url,
+        thumbUrl: `/studio/session_thumb?id=${encodeURIComponent(picture.image_handle)}&size=256`,
         b64: null,
         // The engine's parameter string, and it now ARRIVES. This was
         // hard-coded to "" -- the sole occurrence of the word in this file --
@@ -581,6 +581,8 @@
     // `[...newEntries, ...State.sessionEntries]`.
     S.sessionEntries.unshift(...entries);
     S.selectedOutputIdx = 0;
+    state.delivered.set(job.job_id, true);
+    window._applySessionLimit();
     if (entries.length > 1 && typeof window.showToast === "function") {
       window.showToast(
         (window.I18N && window.I18N.t)
@@ -753,6 +755,30 @@
     }
   }
 
+  async function refreshJobs() {
+    // A queue refresh can overlap the interval poll while an image is
+    // being delivered. Let only one reader append results at a time.
+    if (state.refreshingJobs) return;
+    state.refreshingJobs = true;
+    try {
+      const jobs = await jsonFetch(API.jobs);
+      state.jobs = jobs.jobs || [];
+      const known = new Set(state.jobs.map(job => job.job_id));
+      for (const id of state.delivered.keys()) {
+        if (!known.has(id)) state.delivered.delete(id);
+      }
+      for (const job of state.jobs) {
+        // Only completed jobs carry an image -- and, since BM1, a cancelled
+        // batch keeps the pictures it finished before cancellation.
+        if (job.state === "completed" || job.state === "cancelled") {
+          try { await deliverResult(job); } catch (_) { /* retry next tick */ }
+        }
+      }
+    } finally {
+      state.refreshingJobs = false;
+    }
+  }
+
   async function refresh() {
     try {
       const modelState = await jsonFetch(API.state);
@@ -766,19 +792,7 @@
       try {
         state.queue = await jsonFetch(API.queue);
       } catch (_) { /* the panel keeps its last view rather than blanking */ }
-      try {
-        const jobs = await jsonFetch(API.jobs);
-        state.jobs = jobs.jobs || [];
-        for (const job of state.jobs) {
-          // Only completed jobs carry an image -- and, since BM1, a cancelled
-          // BATCH, which keeps the pictures it finished. Failed jobs, and a
-          // cancelled job of one picture, are queue rows and never become
-          // session entries.
-          if (job.state === "completed" || job.state === "cancelled") {
-            try { await deliverResult(job); } catch (_) { /* retry next tick */ }
-          }
-        }
-      } catch (_) { /* jobs listing is best-effort */ }
+      try { await refreshJobs(); } catch (_) { /* jobs listing is best-effort */ }
     }
     announceLifecycle();
     announceRunning();

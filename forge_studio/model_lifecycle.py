@@ -133,7 +133,8 @@ class ModelLifecycle:
         self._profile: ModelProfile | None = None
         self._lock = RLock()
         self._clock = clock or time.monotonic
-        self._history: list[dict[str, Any]] = []
+        self._history: deque[dict[str, Any]] = deque(maxlen=1024)
+        self._transition_count = 0
         self._failure: StructuredError | None = None
 
     @property
@@ -174,6 +175,7 @@ class ModelLifecycle:
             if target in (S.NO_MODEL, S.SHUTDOWN):
                 self._profile = None if target is S.SHUTDOWN else self._profile
             self._failure = failure if target is S.FAILED else None
+            self._transition_count += 1
             self._history.append(
                 {
                     "from": current.value,
@@ -240,7 +242,7 @@ class ModelLifecycle:
                     if self._failure
                     else None
                 ),
-                "transitions": len(self._history),
+                "transitions": self._transition_count,
             }
 
     def history(self) -> list[dict[str, Any]]:
@@ -724,7 +726,8 @@ class WarmSessionManager:
             self._require_open()
             state = self._lifecycle.state
             if state is S.NO_MODEL:
-                return self._lifecycle.snapshot()
+                # Report the no-op under the same lock as the unload decision.
+                return {**self._lifecycle.snapshot(), "already_unloaded": True}
             if state is S.BUSY or self._active_job is not None:
                 # Explicit policy: deferred, not refused and not forced.
                 self._pending = "unload"

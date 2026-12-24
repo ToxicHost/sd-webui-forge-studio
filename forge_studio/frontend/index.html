@@ -1454,6 +1454,10 @@
                while its natural place is below the fold. The job status is
                mirrored from the Jobs block's chip by app.js. -->
           <div data-block="generate" class="gen-dock">
+            <label class="gen-unload" data-i18n-title="actions.unloadAfterQueue.tooltip" title="Free memory after the last queued job. Your models reload on the next Generate.">
+              <input type="checkbox" id="unloadAfterQueue" autocomplete="off">
+              <span data-i18n="actions.unloadAfterQueue">Unload models when queue finishes</span>
+            </label>
             <div class="gen-row">
               <button class="gen-btn" id="genBtn"><span class="gen-shine"></span><span data-i18n="actions.generate">Generate</span></button>
               <button class="live-btn" id="liveToggleBtn" data-i18n="live.toggle.start" data-i18n-title="live.toggle.start.tooltip" title="Start Live Painting">▶ Live</button>

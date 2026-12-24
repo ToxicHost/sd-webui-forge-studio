@@ -219,8 +219,9 @@ class HeadlessBackendAdapter(BackendAdapter):
         )
 
     def unload_model(self) -> ModelResidency:
-        # Idempotent and truthful: nothing is ever resident to release.
-        return _no_residency()
+        # Managed sessions unload through the lifecycle. A host may have
+        # injected its own session, which we cannot claim to have released.
+        return self.get_current_model()
 
     def shutdown(self) -> None:
         """Release the session and the runtime. Idempotent.
@@ -307,10 +308,9 @@ class HeadlessBackendAdapter(BackendAdapter):
         )
 
     def forget_job(self, job_id: str) -> bool:
-        """LV1. Drop a finished job's record (`HeadlessGenerationSession.forget`)."""
-        if self._generation is not None:
-            return bool(self._generation.forget(job_id))
-        return False
+        """Release the job once its owner has taken the final result."""
+        forget = getattr(self._generation, "forget", None)
+        return bool(forget(job_id)) if callable(forget) else False
 
     def get_result(self, job_id: str) -> GeneratedResult:
         if self._generation is not None:

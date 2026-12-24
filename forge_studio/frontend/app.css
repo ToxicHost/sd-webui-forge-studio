@@ -1299,6 +1299,15 @@ body {
 }
 #page-generate > .gen-dock .gen-btn,
 #page-generate > .gen-dock .live-btn { height: 38px; }
+.gen-dock .gen-unload {
+  display: flex; align-items: center; gap: 7px; margin: 0 0 8px;
+  font-size: var(--ui-font-small); color: var(--text-2); cursor: pointer;
+}
+.gen-dock .gen-unload:hover { color: var(--text-1); }
+.gen-unload input[type="checkbox"] {
+  width: 14px; height: 14px; margin: 0; flex: none;
+  accent-color: var(--accent); cursor: pointer;
+}
 .gen-status {
   display: flex; align-items: center; gap: 5px; flex-shrink: 0;
   padding: 0 4px; white-space: nowrap;

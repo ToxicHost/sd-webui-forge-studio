@@ -15,6 +15,7 @@ names what was checked, not a certification of every model or setting.
 | Studio interface and local server | Available | Installed from fresh Git clones. Windows/NVIDIA is the target. |
 | Model folders and selection | Available | Add any number of folders in Settings > Model folders (or on the welcome screen); every subfolder is scanned and each file sorted by what it is, with an Unrecognized list to correct. Earlier per-type folders are converted on first start. Then choose checkpoint/components; Generate owns loading. The checkpoint lists group models by subfolder, and each folder folds. |
 | Basic image generation | Available | Used on real GPUs. Memory needs depend on the model; the console warns when memory runs short. |
+| Model unloading | Newer | Use the model selector or Settings to unload once. Turn on **Unload models when queue finishes** above **Generate** to free video memory after the last job. It starts off. Studio keeps your saved pictures and reloads the models when you generate again. |
 | Samplers and schedulers | Available | Forge Neo's samplers and schedulers, plus Beta 57. |
 | Img2Img and Inpaint | Available | Used on real GPUs. Since 0.9.17 the Canvas hands Generate a lossless picture, so the part of a picture outside the mask no longer loses colour with each inpaint (measured in the page and on the server's own code over repeated rounds; not yet with a GPU inpaint loop). |
 | Hires | Available | Used on real GPUs. Requires a suitable upscaler/model and enough memory. |

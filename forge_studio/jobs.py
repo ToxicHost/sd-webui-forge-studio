@@ -42,9 +42,12 @@ Import-safe, stdlib-only, and mutation is serialized behind one lock.
 from __future__ import annotations
 
 import contextlib
+import logging
 import threading
+from collections import deque
 from typing import Any, Callable, Iterator
 
+from .application import RESULT_HANDLES
 from .contracts import StructuredError, StudioError
 from .job_log import JobLog
 
@@ -64,11 +67,10 @@ CANCELLED = "cancelled"
 
 TERMINAL_STATES = frozenset({COMPLETED, FAILED, CANCELLED})
 
-#: How many terminal jobs the queue view keeps. The record store itself is
-#: unbounded -- `describe(job_id)` must keep answering for a job whose result
-#: the page is still holding -- but the owner-facing "Recent" list is not a
-#: history feature and a long session should not render one.
+#: The jobs feed keeps more history than the small Recent view. Only finished
+#: workers count against the limit, even when the queue is reordered.
 RECENT_TERMINAL_LIMIT = 12
+JOB_HISTORY_LIMIT = RESULT_HANDLES
 
 #: The owner-facing vocabulary, mapped from the backend's richer stage labels.
 #:
@@ -239,6 +241,7 @@ class JobCoordinator:
         self._lock = threading.RLock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._order: list[str] = []
+        self._retired: deque[str] = deque()
         self._closed = False
         #: Public ids awaiting admission, in EXECUTION order. This list is the
         #: queue: the order shown to the owner and the order jobs actually run
@@ -272,6 +275,8 @@ class JobCoordinator:
         #: and out of the owner's queue history, and forgotten once delivered
         #: (`forget`). A Live session logs one line per frame itself.
         self._live: set[str] = set()
+        # The host owns preferences and knows whether Live is between frames.
+        self.unload_after_queue: Callable[[], bool] | None = None
 
     # -- submission ----------------------------------------------------------
 
@@ -418,7 +423,23 @@ class JobCoordinator:
     def _finish_admission(self, public_id: str) -> None:
         with self._gate:
             if self._admitted == public_id:
-                self._admitted = None
+                # Decide and unload under the same gate as submit. The next
+                # job cannot slip between the empty check and session close.
+                try:
+                    if (not self._pending and not self._closed
+                            and public_id in self._jobs and public_id not in self._live
+                            and self.unload_after_queue and self.unload_after_queue()):
+                        snapshot = self._lifecycle.state()
+                        if (snapshot.get("model_loaded") and not snapshot.get("active_job")
+                                and not snapshot.get("queued_jobs")):
+                            self._lifecycle.unload()
+                except Exception as exc:
+                    # The result is already final. A preference or unload
+                    # error must never lose it or strand the next submission.
+                    logging.getLogger(__name__).warning(
+                        "Could not unload after queue completion (%s)", type(exc).__name__)
+                finally:
+                    self._admitted = None
             self._gate.notify_all()
 
     def _drop_pending(self, public_id: str) -> None:
@@ -428,12 +449,20 @@ class JobCoordinator:
             self._pending.remove(public_id)
 
     def _run(self, public_id: str, request: Any) -> None:
-        if not self._await_admission(public_id):
-            return
+        admitted = self._await_admission(public_id)
         try:
-            self._run_admitted(public_id, request)
+            if admitted:
+                self._run_admitted(public_id, request)
         finally:
-            self._finish_admission(public_id)
+            with self._gate:
+                if admitted:
+                    self._finish_admission(public_id)
+                # Removed jobs also leave through here. Live has its own
+                # single reader which forgets the frame once it has the bytes.
+                if public_id in self._jobs and public_id not in self._live:
+                    self._retired.append(public_id)
+                    if len(self._retired) > JOB_HISTORY_LIMIT:
+                        self.forget(self._retired.popleft())
 
     def _run_admitted(self, public_id: str, request: Any) -> None:
         try:
@@ -632,10 +661,8 @@ class JobCoordinator:
     def running_job_id(self) -> str | None:
         """The public id of the job executing right now, or None.
 
-        Separate from `queue_view` on cost grounds, not taste. The progress
-        WebSocket asks this ten times a second per connection, and
-        `queue_view` copies every record this coordinator has ever seen in
-        order to answer it -- a per-frame O(jobs) walk to learn one id.
+        The progress WebSocket asks this ten times a second per connection.
+        Skip terminal records without copying them or computing queue positions.
 
         The fallback loop mirrors `queue_view` and `cancel_all`: a job
         promoted through a path this class did not admit still counts as
@@ -647,7 +674,10 @@ class JobCoordinator:
             if self._admitted is not None and self._admitted in self._jobs:
                 return self._admitted
             for job_id in self._order:
-                if self._presented(self._jobs[job_id])["state"] == RUNNING:
+                record = self._jobs[job_id]
+                if record["state"] in TERMINAL_STATES:
+                    continue
+                if self._presented(record)["state"] == RUNNING:
                     return job_id
         return None
 
@@ -666,22 +696,17 @@ class JobCoordinator:
 
         with self._lock:
             pending = list(self._pending)
-            admitted = self._admitted
-            records = {job_id: dict(self._jobs[job_id]) for job_id in self._order}
-            order = list(self._order)
+            running_id = self.running_job_id()
+            # A description may poll the backend. Select the visible ids
+            # first and leave the full result feed available to list_jobs.
+            recent_ids = []
+            for job_id in reversed(self._order):
+                if job_id not in self._live and self._jobs[job_id]["state"] in TERMINAL_STATES:
+                    recent_ids.append(job_id)
+                    if len(recent_ids) == RECENT_TERMINAL_LIMIT:
+                        break
 
-        running = None
-        if admitted is not None and admitted in records:
-            running = self._describe_for_queue(admitted)
-        else:
-            # Fall back to the lifecycle's own view. A host that submits
-            # without this coordinator -- or a job promoted through a path
-            # this class did not admit -- still shows up rather than
-            # disappearing from the panel that claims to list everything.
-            for job_id in order:
-                if self._presented(records[job_id])["state"] == RUNNING:
-                    running = self._describe_for_queue(job_id)
-                    break
+        running = self._describe_for_queue(running_id) if running_id is not None else None
 
         queued = []
         for position, job_id in enumerate(pending, start=1):
@@ -689,11 +714,7 @@ class JobCoordinator:
             entry["queue_position"] = position
             queued.append(entry)
 
-        recent = [
-            self._describe_for_queue(job_id)
-            for job_id in reversed(order)
-            if records[job_id]["state"] in TERMINAL_STATES and job_id not in self._live
-        ][:RECENT_TERMINAL_LIMIT]
+        recent = [self._describe_for_queue(job_id) for job_id in recent_ids]
 
         return {
             "running": running,

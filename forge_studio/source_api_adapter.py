@@ -837,8 +837,7 @@ class SourceFrontendAdapter:
                 "roles_rescanned": len(roles),
             }
         if route == "/studio/unload_model":
-            self._presentation.unload_model()
-            return {"ok": True, "unloaded": True}
+            return _unload_response(self._presentation.unload_model())
         # P2. /studio/load_vae CONFIRMS A SELECTION; it loads nothing.
         #
         # R1 removed a stub that answered {"ok": True, "loaded": "Automatic"}
@@ -2123,6 +2122,20 @@ def _mapping(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise SourceFrontendRequestError("Expected a JSON object.")
     return dict(value)
+
+
+def _unload_response(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Project only the unload outcome from a lifecycle snapshot or backend residency."""
+    if result.get("pending_action") == "unload":
+        return {"ok": True, "unloaded": False, "status": "deferred"}
+    if "state" in result:
+        unloaded = result["state"] == "no_model" and result.get("model_loaded") is False
+    else:
+        unloaded = result.get("loaded") is False
+    if not unloaded:
+        return {"ok": False, "unloaded": False, "status": "failed"}
+    status = "already_unloaded" if result.get("already_unloaded") else "unloaded"
+    return {"ok": True, "unloaded": True, "status": status}
 
 
 def _state_of(value: Mapping[str, Any]) -> str:

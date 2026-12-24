@@ -31,6 +31,8 @@ Every heavy import is inside a function, and none of them runs until an explicit
 
 from __future__ import annotations
 
+import gc
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -79,6 +81,48 @@ class SessionLoadError(Exception):
 
     def to_dict(self) -> dict[str, str]:
         return {"code": self.code, "message": self.message, "step": self.step}
+
+
+def _release_auxiliary_models(errors: list[str]) -> None:
+    """Drop model references owned outside the engine, only at session close.
+
+    Loading a module to clear it could itself initialise the device. Keep
+    the registered upscalers and preprocessors, so the next use can reload.
+    """
+    def clear_esrgan():
+        module = sys.modules.get("modules.esrgan_model")
+        owner = getattr(module, "UpscalerESRGAN", None)
+        clear = getattr(getattr(owner, "load_model", None), "cache_clear", None)
+        if clear is not None:
+            clear()
+
+    def clear_controlnet():
+        module = sys.modules.get("modules_forge.supported_controlnet")
+        models = getattr(module, "_CONTROL_MODEL_CACHE", None)
+        if models is not None:
+            models.cache.clear()
+
+    def clear_clip_vision():
+        module = sys.modules.get("modules_forge.supported_preprocessor")
+        vision = getattr(module, "PreprocessorClipVision", None)
+        if vision is None:
+            return
+        shared = sys.modules.get("modules_forge.shared")
+        for processor in tuple(getattr(shared, "supported_preprocessors", {}).values()):
+            if isinstance(processor, vision):
+                processor.clipvision = None
+        vision.global_cache.clear()
+
+    def clear_detectors():
+        module = sys.modules.get("forge_headless.detector_adapter")
+        if module is not None:
+            module.release_detectors()
+
+    for clear in (clear_esrgan, clear_controlnet, clear_clip_vision, clear_detectors):
+        try:
+            clear()
+        except Exception as exc:
+            errors.append(f"{clear.__name__}: {type(exc).__name__}")
 
 
 @dataclass
@@ -140,6 +184,11 @@ class LoadedStudioSession:
         self.engine = None
         self.port = None
         self._closers = ()
+        closer = None  # the last closure can itself own the engine
+        _release_auxiliary_models(report["errors"])
+        # Per-job collection runs while the engine is still strongly held.
+        # Device-owning cycles can only be collected after the release above.
+        gc.collect()
         # Deferred import: a process that never loaded must not gain a
         # module here, and the helper itself imports nothing.
         from .terminal_release import release_terminal_cache

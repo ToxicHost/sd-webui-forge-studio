@@ -1233,6 +1233,16 @@ class _JobRecord:
     def progress_view(self) -> HeadlessProgress:
         return self.gateway_progress or self.local_progress
 
+    def release_inputs(self) -> None:
+        # Result projection still needs scalar Hires and batch settings. Both
+        # references must let go of the same pixel-bearing request, including
+        # for an inline frame awaiting its reader or a job that failed.
+        self.headless_request = replace(
+            self.headless_request, source=None, reference_images=(),
+            controlnet=(), regions=(), handoff_images=(),
+        )
+        self.translation = replace(self.translation, headless_request=self.headless_request)
+
 
 def _result_metadata(outcome: Any, translation: Any, *, picture: int = 0,
                      pictures: int = 0) -> dict[str, Any]:
@@ -1480,7 +1490,9 @@ class HeadlessGenerationSession:
         except HeadlessError:
             # Validation failed before the gateway created one. The local
             # object stays authoritative, which is the truthful answer.
-            record.gateway_progress = None
+            # Another observer may have adopted it just as the worker
+            # removed the gateway's copy. Never undo successful adoption.
+            pass
 
     def _adopt_if_available(self, record: _JobRecord) -> None:
         """Adopt the gateway's progress the moment there IS one.
@@ -1511,6 +1523,7 @@ class HeadlessGenerationSession:
             if record.local_progress.terminal:
                 # Cancelled before this ever ran. Executing now would drive a
                 # job the caller has already been told is finished.
+                record.release_inputs()
                 record.finished = True
                 return
             record.started = True
@@ -1558,6 +1571,8 @@ class HeadlessGenerationSession:
                         record.failure = StructuredError(
                             code=GENERATION_FAILED, message=guard.message[:200])
                         record.progress_view.mark_failed(guard.message)
+                record.release_inputs()
+                self._gateway.forget(record.job_id)
                 record.finished = True
                 # "In flight" has to mean in flight. This was SET at submit and
                 # never cleared, so it named the last job ever submitted, for
@@ -1701,6 +1716,7 @@ class HeadlessGenerationSession:
             # Nothing has run yet, so nothing has to observe the flag: the job
             # can be taken to its terminal state directly and truthfully.
             record.progress_view.mark_cancelled()
+            record.release_inputs()
             record.finished = True
         return CancellationResult(
             job_id=job_id,

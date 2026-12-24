@@ -2346,6 +2346,10 @@ class StudioPresentation:
         return _as_mapping(self._application.load_model(model_id))
 
     def unload_model(self) -> dict[str, Any]:
+        # Settings and the Model selector must release the same warm session.
+        # A mock or injected backend can own residency without a session loader.
+        if self.lifecycle_available:
+            return self.lifecycle_unload()
         return _as_mapping(self._application.unload_model())
 
     def current_model(self) -> dict[str, Any]:
@@ -2418,6 +2422,13 @@ class StudioPresentation:
     #: contended moment, so one lock for all presentations costs nothing.
     _coordinator_construction = threading.Lock()
 
+    def _unload_after_queue(self) -> bool:
+        """Use the latest saved choice, including toggles made mid-render."""
+        if getattr(getattr(self, "_live", None), "active", False):
+            return False
+        store = self._preferences
+        return store is not None and store.read().get("unload_after_queue") is True
+
     def _coordinator_or_none(self):
         """The ONE coordinator for this presentation. Built at most once.
 
@@ -2458,6 +2469,7 @@ class StudioPresentation:
                 from .jobs import JobCoordinator
 
                 coordinator = JobCoordinator(self._application)
+                coordinator.unload_after_queue = self._unload_after_queue
                 self._coordinator = coordinator
         return coordinator
 
@@ -2910,21 +2922,19 @@ class StudioPresentation:
     def session_thumbnail(self, entry_id: Any, size: Any) -> tuple[bytes, str] | None:
         """P10. The session strip's thumbnail for one result, by entry id.
 
-        `app.js` asks `/studio/session_thumb?id=<entry_id>&size=256` for every
-        entry carrying a server id, and Standalone's results carry the job id
-        as `entry_id`, so every one of those requests failed. The Extension
-        (`studio_api.py:3482-3503`) answers by registered id only -- never a
-        path -- with a WebP thumbnail, size clamped to 64..640, and the
-        original bytes when a thumbnail cannot be made. Same here, through the
-        job's opaque result handle.
+        Each picture in a batch has its own registered handle. Keep the older
+        single-result job id spelling too. Both go through the result registry
+        for containment and ownership checks on every read.
         """
 
         import io
+        from .result_delivery import HANDLE_PATTERN
 
         entry = str(entry_id or "").strip()
         if not entry:
             return None
-        handle = getattr(self.result_asset(entry), "handle", None)
+        handle = entry if HANDLE_PATTERN.fullmatch(entry) else getattr(
+            self.result_asset(entry), "handle", None)
         if not handle:
             return None
         try:
@@ -2938,13 +2948,16 @@ class StudioPresentation:
         except (TypeError, ValueError):
             side = 256
         try:
-            from PIL import Image
+            from PIL import Image, ImageOps
 
             with Image.open(io.BytesIO(payload.content)) as image:
-                image.thumbnail((side, side))
-                subject = image if image.mode in ("RGB", "RGBA") else image.convert("RGBA")
+                image.thumbnail((side, side), Image.Resampling.LANCZOS)
+                subject = ImageOps.exif_transpose(image)
+                if subject.mode not in ("RGB", "RGBA"):
+                    subject = subject.convert("RGBA")
                 buffer = io.BytesIO()
-                subject.save(buffer, format="WEBP", quality=85)
+                subject.save(buffer, format="WEBP", quality=90,
+                             icc_profile=image.info.get("icc_profile") or b"")
             return buffer.getvalue(), "image/webp"
         except Exception:  # noqa: BLE001 - the original, as the Extension
             return payload.content, payload.media_type

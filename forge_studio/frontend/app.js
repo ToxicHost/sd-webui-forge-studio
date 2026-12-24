@@ -1844,7 +1844,7 @@ function _applySessionLimit() {
 
 function _reportEvictedEntries(entries) {
   const ids = entries
-    .filter(e => e && e.entryId && e.source !== "live")
+    .filter(e => e && e.entryId && e.source !== "live" && e.source !== "studio-result")
     .map(e => e.entryId);
   if (!ids.length) return;
   fetch(API.base + "/studio/session_evict", {
@@ -6566,6 +6566,46 @@ function displayOnCanvas(imgSrc, opts) {
 // OUTPUT GALLERY
 // ═══════════════════════════════════════════
 
+// Result URLs are private and served with no-store. Reuse each existing
+// image when a new batch arrives so the server only decodes new thumbnails.
+function _renderSessionThumbs(container, strip) {
+  const existing = new Map();
+  for (const node of container.children) existing.set(node.dataset.entry, node);
+  State.sessionEntries.forEach((entry, index) => {
+    const src = entry.thumbUrl || entry.url;
+    const key = String(entry.entryId || index);
+    let node = existing.get(key);
+    existing.delete(key);
+    if (!node) {
+      node = document.createElement("div");
+      node.dataset.entry = key;
+      const img = document.createElement("img");
+      img.loading = "lazy";
+      node.appendChild(img);
+      if (strip) {
+        if (entry.width && entry.height) {
+          node.style.aspectRatio = `${entry.width} / ${entry.height}`;
+        } else {
+          img.addEventListener("load", () => {
+            node.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+          }, { once: true });
+        }
+      }
+    }
+    const img = node.firstElementChild;
+    if (img.getAttribute("src") !== src) img.src = src;
+    img.alt = strip ? "" : `Output ${index + 1}`;
+    node.className = strip ? "session-thumb" : "output-thumb";
+    node.classList.toggle("selected", index === State.selectedOutputIdx);
+    node.dataset.idx = String(index);
+    const current = container.children[index];
+    if (current !== node) container.insertBefore(node, current || null);
+  });
+  while (container.children.length > State.sessionEntries.length) {
+    container.lastElementChild.remove();
+  }
+}
+
 function renderOutputGallery() {
   const section = document.getElementById("outputSection");
   const grid = document.getElementById("outputGrid");
@@ -6579,11 +6619,7 @@ function renderOutputGallery() {
 
   // Thumbs use thumbUrl (server-side 256px thumbnails for saved/scratch;
   // the data URL itself for "live") — full-res never loads in the grid.
-  grid.innerHTML = State.sessionEntries.map((e, i) =>
-    `<div class="output-thumb ${i === State.selectedOutputIdx ? 'selected' : ''}" data-idx="${i}">
-      <img loading="lazy" src="${e.thumbUrl || e.url}" alt="Output ${i + 1}">
-    </div>`
-  ).join("");
+  _renderSessionThumbs(grid, false);
 
   // Show infotext for selected image
   _updateOutputInfo();
@@ -7741,6 +7777,15 @@ function bindUI() {
   // Clear generation mask is owned by Canvas UI and its undo transaction.
 
   // Generate
+  const unloadAfterQueue = document.getElementById("unloadAfterQueue");
+  if (unloadAfterQueue) {
+    unloadAfterQueue.checked = window.Prefs?.get("unload_after_queue", false) === true;
+    unloadAfterQueue.addEventListener("change", () => {
+      window.Prefs?.set("unload_after_queue", unloadAfterQueue.checked);
+      // A job could already be finishing. Skip the normal debounce.
+      window.Prefs?.flush();
+    });
+  }
   document.getElementById("genBtn")?.addEventListener("click", doGenerate);
   // Interrupt and Skip.
   //
@@ -9689,27 +9734,33 @@ function bindUI() {
   // ===== UX-013: VRAM MANAGEMENT =====
 
   // Manual unload button
-  document.getElementById("unloadModelBtn")?.addEventListener("click", async () => {
-    showToast(_i18n("toast.model.unloading", "Unloading model..."), "info");
+  document.getElementById("unloadModelBtn")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    button.disabled = true;
+    const failed = () => showToast(_i18n("toast.model.unloadFailed", "Could not unload the model."), "error");
     try {
+      showToast(_i18n("toast.model.unloading", "Unloading model..."), "info");
       const r = await API.unloadModel();
-      if (r.ok) {
-        StatusBar.setModelUnloaded();
-        // Fetch VRAM separately — inline response from unload was unreliable
-        const v = await API.vram().catch(() => null);
-        if (v?.available) {
-          StatusBar.setVRAM(v.allocated_gb, v.reserved_gb, v.total_gb);
-          showToast(`Model unloaded — VRAM: ${v.reserved_gb} / ${v.total_gb} GB`, "success");
-        } else if (r.status === "already_unloaded") {
-          showToast(_i18n("toast.model.alreadyUnloaded", "Model already unloaded"), "info");
-        } else {
-          showToast(_i18n("toast.model.unloadedVRAM", "Model unloaded from VRAM"), "success");
-        }
-      } else {
-        showToast("Unload failed", "error");
+      if (!r?.ok) return failed();
+      if (r.status === "deferred") {
+        showToast(_i18n("toast.model.unloadDeferred", "The model will unload after the current job."), "info");
+        return;
       }
-    } catch (e) {
-      showToast("Unload failed: " + e.message, "error");
+      const already = r.status === "already_unloaded";
+      if (!already && r.status !== "unloaded" && r.unloaded !== true) return failed();
+      StatusBar.setModelUnloaded();
+      if (already) {
+        showToast(_i18n("toast.model.alreadyUnloaded", "Model already unloaded"), "info");
+      } else {
+        showToast(_i18n("toast.model.unloadedVRAM", "Model unloaded from VRAM"), "success");
+      }
+      const v = await API.vram().catch(() => null);
+      if (v?.available) StatusBar.setVRAM(v.allocated_gb, v.reserved_gb, v.total_gb);
+    } catch (_) {
+      failed();
+    } finally {
+      button.disabled = false;
     }
   });
 
@@ -12140,28 +12191,13 @@ const SessionStrip = {
   render() {
     // The strip column is active under the deck preset or Classic with
     // the "Session strip in Classic" setting — both set data-strip-col.
-    if (!document.documentElement.hasAttribute("data-strip-col")) return;
     const scroll = document.getElementById("sessionStripScroll");
     if (!scroll) return;
-    // thumbUrl only — the strip never loads full-res images. Entries that
-    // know their dimensions get the aspect-ratio inline up front.
-    scroll.innerHTML = State.sessionEntries.map((e, i) =>
-      `<div class="session-thumb ${i === State.selectedOutputIdx ? "selected" : ""}" data-idx="${i}"${
-        (e.width && e.height) ? ` style="aspect-ratio:${e.width} / ${e.height}"` : ""}>
-        <img loading="lazy" src="${e.thumbUrl || e.url}" alt="">
-      </div>`
-    ).join("");
-    // Fallback for entries without known dimensions: set aspect-ratio from
-    // the thumb's natural dimensions once loaded (auto until then).
-    scroll.querySelectorAll(".session-thumb:not([style]) img").forEach(img => {
-      const apply = () => {
-        if (img.naturalWidth && img.naturalHeight) {
-          img.parentElement.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
-        }
-      };
-      if (img.complete) apply();
-      else img.addEventListener("load", apply, { once: true });
-    });
+    if (!document.documentElement.hasAttribute("data-strip-col")) {
+      scroll.replaceChildren();
+      return;
+    }
+    _renderSessionThumbs(scroll, true);
     const count = document.getElementById("sessionStripCount");
     if (count) count.textContent = State.sessionEntries.length ? String(State.sessionEntries.length) : "";
   },

@@ -13,6 +13,22 @@ encoder/VAE, and generate one image. Then try Hires and Auto Detail separately.
 Start-Studio.bat starts Studio with --fast-fp16. This can change fine detail at
 the same seed; removing that option in Start-Studio.bat opts out.
 
+## Free video memory for another app
+
+Turn on **Unload models when queue finishes** just above **Generate**.
+Studio finishes the whole batch and any waiting jobs before it unloads
+the models. Your selection stays in place, and you can still open your
+finished pictures. The next generation takes longer to start while Studio
+loads the models again.
+
+The checkbox starts off. Studio remembers your choice. You can change it
+while a job is running.
+
+To unload just once, use **Unload model** beside the model selector or
+**Settings > Performance & VRAM > Unload Model from VRAM**. If a job is
+running, Studio waits for that job to finish. The next queued job can
+load the model again.
+
 ## State and backups
 
 Configuration and durable state are beside the clone in <clone-name>-data.

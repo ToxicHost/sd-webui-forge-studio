@@ -221,6 +221,10 @@ class GenerationGateway:
     def cancel(self, job_id: str) -> bool:
         return self.progress_for(job_id).request_cancellation()
 
+    def forget(self, job_id: str) -> None:
+        """The session now owns the final progress, including any preview."""
+        self._jobs.pop(job_id, None)
+
 
 class RecordingGenerator:
     """Test-only backend. Records the request, drives progress, never generates.

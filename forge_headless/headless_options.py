@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import ast
 import threading
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -265,7 +266,7 @@ def legacy_defaults(repository_root: Path) -> dict[str, Any]:
 
 
 class HeadlessOptions:
-    """Answers option reads from Forge's own defaults, and records every read.
+    """Answers option reads and keeps a bounded trace plus the option inventory.
 
     The recording is the point as much as the answering: it turns "which options
     does a real Anima load touch" from a static guess into an observation the
@@ -275,8 +276,13 @@ class HeadlessOptions:
     def __init__(self, defaults: dict[str, Any], *, overrides: dict[str, Any] | None = None) -> None:
         object.__setattr__(self, "_defaults", dict(defaults))
         object.__setattr__(self, "_overrides", dict(overrides or {}))
-        object.__setattr__(self, "_reads", [])
-        object.__setattr__(self, "_missing", [])
+        object.__setattr__(self, "_reads", deque(maxlen=4096))
+        object.__setattr__(self, "_distinct_reads", set())
+        object.__setattr__(self, "_missing", set())
+
+    def _record(self, name: str) -> None:
+        self._reads.append(name)
+        self._distinct_reads.add(name)
 
     # -- reads -------------------------------------------------------------
 
@@ -285,7 +291,6 @@ class HeadlessOptions:
             raise AttributeError(name)
         overrides = object.__getattribute__(self, "_overrides")
         defaults = object.__getattribute__(self, "_defaults")
-        reads = object.__getattribute__(self, "_reads")
 
         # The running job wins, when it named this option. Read here rather
         # than written onto `_overrides`, because about forty modules bind
@@ -294,16 +299,16 @@ class HeadlessOptions:
         # was enqueued with. This is per-thread and leaves nothing behind.
         from .job_options import has_option, option
         if has_option(name):
-            reads.append(name)
+            self._record(name)
             return option(name)
 
         if name in overrides:
-            reads.append(name)
+            self._record(name)
             return overrides[name]
         if name in defaults:
-            reads.append(name)
+            self._record(name)
             return defaults[name]
-        object.__getattribute__(self, "_missing").append(name)
+        self._missing.add(name)
         # AttributeError-compatible, so retained `getattr(opts, name, default)`
         # gets its default -- Forge writes those deliberately, and attempt 04
         # died because a plain HeadlessError bypassed one. A bare `opts.name`
@@ -323,7 +328,6 @@ class HeadlessOptions:
         """Strict read for code that must not silently accept a default."""
         overrides = object.__getattribute__(self, "_overrides")
         defaults = object.__getattribute__(self, "_defaults")
-        reads = object.__getattribute__(self, "_reads")
 
         # The running job wins, when it named this option. Read here rather
         # than written onto `_overrides`, because about forty modules bind
@@ -332,16 +336,16 @@ class HeadlessOptions:
         # was enqueued with. This is per-thread and leaves nothing behind.
         from .job_options import has_option, option
         if has_option(name):
-            reads.append(name)
+            self._record(name)
             return option(name)
 
         if name in overrides:
-            reads.append(name)
+            self._record(name)
             return overrides[name]
         if name in defaults:
-            reads.append(name)
+            self._record(name)
             return defaults[name]
-        object.__getattribute__(self, "_missing").append(name)
+        self._missing.add(name)
         raise HeadlessError(
             "HEADLESS_OPTION_REQUIRED_NOT_AVAILABLE",
             f"Option {name!r} was required explicitly, and the headless "
@@ -378,11 +382,11 @@ class HeadlessOptions:
 
     @property
     def distinct_reads(self) -> tuple[str, ...]:
-        return tuple(sorted(set(object.__getattribute__(self, "_reads"))))
+        return tuple(sorted(self._distinct_reads))
 
     @property
     def missing(self) -> tuple[str, ...]:
-        return tuple(sorted(set(object.__getattribute__(self, "_missing"))))
+        return tuple(sorted(self._missing))
 
     def inventory(self) -> list[dict[str, Any]]:
         """What was actually read, with where each value came from."""

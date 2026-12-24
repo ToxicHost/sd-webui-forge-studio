@@ -49,6 +49,9 @@ window. You don't need Forge or another web UI installed.
 ### Generate
 
 - Text-to-image and image-to-image, Hires, inpainting, and a queue or Batch mode.
+- **Unload models when queue finishes** frees video memory for other apps
+  after the last picture. Turn it on just above **Generate**. Leave it off
+  to keep models ready for the next job.
 - **Hires Fix > Model** (text-to-image) runs the Hires pass and Auto Detail on
   another model with its own Text Encoder and VAE, including one of another
   family: an Anima base finished by SDXL, for example.

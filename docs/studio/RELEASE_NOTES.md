@@ -3,6 +3,24 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio runs on Windows with an NVIDIA GPU.
 
+## 1.0.7 — Free video memory after the last job — 2026-12-23
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and start it again.
+
+- Turn on **Unload models when queue finishes** above **Generate** to free
+  video memory for another app. Studio waits for the entire queue, including
+  every picture in a batch. The checkbox starts off and remembers your choice.
+- Fixed **Unload Model from VRAM** in Settings. It now unloads the same
+  model as the button beside the model selector and tells you if it has
+  to wait for a running job.
+- You can still open finished pictures after unloading or switching models.
+  Studio releases inputs it no longer needs when a job ends.
+- The results grid and session strip reuse thumbnails and respect your
+  session history limit. Trimming the list leaves saved files alone.
+- The queue panel checks progress only for the recent jobs it displays,
+  reducing work during long sessions.
+
 ## 1.0.6: Linux no longer locks most of the RAM — 2026-12-03
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,

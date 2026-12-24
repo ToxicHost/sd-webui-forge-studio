@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+from collections import OrderedDict
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -15,6 +16,7 @@ from .contracts import (
     GeneratedResult,
     GenerationJobIdentity,
     GenerationRequest,
+    JobState,
     ModelCapability,
     ModelResidency,
     ModelSummary,
@@ -59,6 +61,15 @@ _UNBOUNDED_SEED = sys.maxsize
 RESULT_HANDLES = 400
 
 
+@dataclasses.dataclass(frozen=True)
+class _FinishedJob:
+    """Only public progress, file references and scalar metadata survive a render."""
+
+    progress: ProgressEvent
+    result: GeneratedResult | None
+    error: StructuredError | None
+
+
 class StudioApplication:
     def __init__(
         self,
@@ -82,6 +93,7 @@ class StudioApplication:
         self._assets: dict[str, ResultAsset] = {}
         #: BM1. A Batch-mode job's handles for pictures 2..N, in order.
         self._picture_assets: dict[str, list[ResultAsset | None]] = {}
+        self._finished: OrderedDict[str, _FinishedJob] = OrderedDict()
         self._assets_lock = Lock()
         # Optional headless integration, injected. Studio holds it as an opaque
         # object and reads only its declared reporting surface -- never Forge
@@ -308,8 +320,13 @@ class StudioApplication:
         try:
             self._validate_request(request)
             if hires_model is not None:
-                return self._run_handoff(request, hires_model, token, lifecycle)
-            return self._backend.submit_generation(request)
+                identity = self._run_handoff(request, hires_model, token, lifecycle)
+            else:
+                identity = self._backend.submit_generation(request)
+            # end_job can immediately honour a pending manual unload. Capture
+            # the final job while its session is still leased, before any poll.
+            self._retain_finished(identity)
+            return identity
         finally:
             lifecycle.end_job(token)
 
@@ -545,7 +562,42 @@ class StudioApplication:
                 request = dataclasses.replace(request, model_id=identity)
         return request
 
+    def _retain_finished(self, identity: GenerationJobIdentity) -> None:
+        forget = getattr(self._backend, "forget_job", None)
+        if not callable(forget) or getattr(identity, "state", None) not in (
+            JobState.COMPLETED, JobState.CANCELLED, JobState.FAILED,
+        ):
+            return
+        job_id = identity.job_id
+        progress = self._backend.poll_or_stream_progress(job_id)
+        result = None
+        error = None
+        try:
+            # A cancelled batch can still have saved pictures.
+            result = self._backend.get_result(job_id)
+        except Exception as exc:
+            # Retain only a structured refusal. A traceback retains the whole
+            # stack, including the decoded source, masks and reference images.
+            error = getattr(exc, "error", None)
+            if error is None:
+                raise
+        else:
+            if any(p.image_data_url for p in (result, *result.pictures)):
+                return  # Live owns its inline frame until its single reader finishes.
+        expired = None
+        with self._assets_lock:
+            self._finished[job_id] = _FinishedJob(progress, result, error)
+            if len(self._finished) > RESULT_HANDLES:
+                expired, _ = self._finished.popitem(last=False)
+        forget(job_id)
+        if expired is not None:
+            self._release_result(expired)
+
     def poll_or_stream_progress(self, job_id: str) -> ProgressEvent:
+        with self._assets_lock:
+            finished = self._finished.get(job_id)
+        if finished is not None:
+            return finished.progress
         return self._backend.poll_or_stream_progress(job_id)
 
     def preview_frame(self, job_id: str) -> tuple[int, str | None]:
@@ -566,18 +618,35 @@ class StudioApplication:
         return bool(skip(job_id)) if callable(skip) else False
 
     def cancel_generation(self, job_id: str) -> CancellationResult:
+        with self._assets_lock:
+            finished = self._finished.get(job_id)
+        if finished is not None:
+            return CancellationResult(job_id=job_id, cancelled=False,
+                                      state=finished.progress.state,
+                                      message="Job is already terminal.")
         result = self._backend.cancel_generation(job_id)
         self._release_result(job_id)
         return result
 
     def get_result(self, job_id: str) -> GeneratedResult:
+        with self._assets_lock:
+            finished = self._finished.get(job_id)
+        if finished is not None:
+            if finished.error is not None:
+                raise StudioError(finished.error)
+            assert finished.result is not None
+            return finished.result
         return self._backend.get_result(job_id)
 
     def forget_job(self, job_id: str) -> bool:
         """LV1. Drop a finished job the caller has read (a Live frame). A
         backend without `forget_job` keeps it, as every backend did before."""
 
+        with self._assets_lock:
+            finished = self._finished.pop(job_id, None)
         self._release_result(job_id)
+        if finished is not None:
+            return True
         forget = getattr(self._backend, "forget_job", None)
         return bool(forget(job_id)) if callable(forget) else False
 
@@ -596,7 +665,7 @@ class StudioApplication:
         if existing is not None:
             return existing
         try:
-            result = self._backend.get_result(job_id)
+            result = self.get_result(job_id)
         except StudioError:
             # Cancelled, failed, and unknown jobs have nothing to deliver.
             # Registration failures below still raise: those are defects.
@@ -631,7 +700,7 @@ class StudioApplication:
         if existing is not None:
             return list(existing)
         try:
-            result = self._backend.get_result(job_id)
+            result = self.get_result(job_id)
         except StudioError:
             return []
         assets: list[ResultAsset | None] = []
@@ -697,6 +766,7 @@ class StudioApplication:
             with self._assets_lock:
                 self._assets.clear()
                 self._picture_assets.clear()
+                self._finished.clear()
 
     def _release_result(self, job_id: str) -> None:
         """Drop any delivery handle held for one job."""

@@ -102,6 +102,7 @@ PREFERENCE_KEYS = frozenset({
     # passes only, applied per job.
     "auto_detail_color_match",
     "auto_unload",
+    "unload_after_queue",
     "component_memory",
     "education",
     # F2 (owner, 2026-12-02). Settings > Generation, offered where Folio is
@@ -164,6 +165,7 @@ PREFERENCE_SHAPES: dict[str, Any] = {
     "attention_capture": bool,
     "auto_detail_color_match": bool,
     "auto_unload": dict,
+    "unload_after_queue": bool,
     "component_memory": dict,
     "education": dict,
     "folio_auto_accept": bool,
