@@ -782,10 +782,12 @@ class SourceFrontendAdapter:
             # next, as upstream's skip does. Every other job has no next pass of
             # its own: stopping it is what lets the queue start the next job. The
             # page says which of the two happened, from `mode`.
-            job_id = self._coordinated_job_id()
+            # Resolve once. If the pass finishes while Skip is handled,
+            # its fallback must never interrupt the next queued picture.
+            active, job_id = self._interrupt_target()
             if job_id is not None and self._presentation.skip(job_id):
                 return {"ok": True, "skipped": True, "mode": "pass", "message": ""}
-            outcome = self.interrupt()
+            outcome = self._interrupt_target_job(active, job_id)
             return {
                 "ok": True,
                 "skipped": bool(outcome.get("cancelled", False)),
@@ -1416,21 +1418,20 @@ class SourceFrontendAdapter:
                         self._active = None
             self._generation_gate.release()
 
-    def interrupt(self) -> dict[str, Any]:
-        """Stop the generation that is running, whoever started it.
-
-        `self._active` is set by this adapter's own `generate`, which the
-        product does not call -- so this answered "No mock generation is
-        active" for every job Studio can create, with `ok: True`, and the page
-        showed "Interrupting..." over a no-op. Same shape as the progress
-        guard and the sampler list: a lifecycle host was left out of a check
-        written before there was one.
-        """
-
+    def _interrupt_target(self) -> tuple[_ActiveGeneration | None, str | None]:
+        """Snapshot either the source host's job or the queue's public id."""
         with self._state_lock:
             active = self._active
+        return active, self._coordinated_job_id() if active is None else None
+
+    def interrupt(self) -> dict[str, Any]:
+        """Stop the generation that is running, whoever started it."""
+        return self._interrupt_target_job(*self._interrupt_target())
+
+    def _interrupt_target_job(
+        self, active: _ActiveGeneration | None, job_id: str | None
+    ) -> dict[str, Any]:
         if active is None:
-            job_id = self._coordinated_job_id()
             if job_id is None:
                 return {
                     "ok": True,
@@ -1438,18 +1439,12 @@ class SourceFrontendAdapter:
                     "message": "Nothing is generating.",
                 }
             result = self._presentation.cancel(job_id)
+            cancelled = bool(result.get("cancelled", False))
             return {
                 "ok": True,
-                # The real outcome. The comment here used to say exactly that
-                # while defaulting a MISSING key to True -- and no branch of
-                # `JobCoordinator.cancel` ever returned `cancelled`; it returns
-                # `cancelled_while_queued` and `already_terminal`. So every
-                # Interrupt reported "Cancelled." including the idempotent
-                # no-op against a job that had already finished. The key is now
-                # supplied by every branch, and the default is the safe one:
-                # absent means we do not know that anything was cancelled.
-                "cancelled": bool(result.get("cancelled", False)),
-                "message": str(result.get("message", "Cancelled.")),
+                "cancelled": cancelled,
+                "message": str(result.get("message") or (
+                    "Cancelled." if cancelled else "Nothing was cancelled.")),
             }
 
         result = self._presentation.cancel(active.job_id)

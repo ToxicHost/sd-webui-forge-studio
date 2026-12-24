@@ -2470,6 +2470,8 @@ class StudioPresentation:
 
                 coordinator = JobCoordinator(self._application)
                 coordinator.unload_after_queue = self._unload_after_queue
+                if getattr(self, "_queue_closed", False):
+                    coordinator.close()
                 self._coordinator = coordinator
         return coordinator
 
@@ -2996,7 +2998,16 @@ class StudioPresentation:
         response["state"] = _state_of(response)
         return response
 
+    def close_queue(self) -> None:
+        """Discard waiting requests before the host tears down the model."""
+        with StudioPresentation._coordinator_construction:
+            self._queue_closed = True
+            coordinator = getattr(self, "_coordinator", None)
+        if coordinator is not None:
+            coordinator.close()
+
     def shutdown(self) -> None:
+        self.close_queue()
         shutdown = getattr(self._application, "shutdown", None)
         if callable(shutdown):
             shutdown()
@@ -3144,6 +3155,9 @@ class _StudioHTTPServer(ThreadingHTTPServer):
         super().__init__(server_address, _StudioRequestHandler)
 
     def server_close(self) -> None:
+        close_queue = getattr(self.presentation, "close_queue", None)
+        if callable(close_queue):
+            close_queue()
         gallery = getattr(self, "gallery_service", None)
         if gallery is not None:
             # Closes the SQLite handle and stops any running scan. On Windows

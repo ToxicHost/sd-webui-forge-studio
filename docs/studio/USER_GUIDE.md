@@ -13,6 +13,16 @@ encoder/VAE, and generate one image. Then try Hires and Auto Detail separately.
 Start-Studio.bat starts Studio with --fast-fp16. This can change fine detail at
 the same seed; removing that option in Start-Studio.bat opts out.
 
+## Manage the generation queue
+
+Use the up and down arrows to change the order of waiting jobs. **Remove**
+drops one waiting job. **Clear queued** drops all waiting jobs and lets the
+current job finish. Studio releases the inputs for jobs you remove.
+
+Use **Interrupt** to stop the current job. It may take a moment to reach
+a safe stopping point. If the job finishes while Studio processes the
+request, its picture stays available.
+
 ## Free video memory for another app
 
 Turn on **Unload models when queue finishes** just above **Generate**.

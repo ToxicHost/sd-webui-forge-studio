@@ -12,13 +12,13 @@ id, minted before anything else happens:
 submit(request)
   public_id = lifecycle.mint_job_token()      exists BEFORE any lease/backend
   record QUEUED
-  worker thread:
+  queue worker picks the next id and records RUNNING:
     application.submit_generation(request, job_token=public_id)
       -> lifecycle queues/acquires under public_id
       -> backend mints its internal id AFTER the lease
-    record RUNNING (backend id mapped) ... COMPLETED / FAILED
+    record backend id and COMPLETED / FAILED / CANCELLED
 cancel(public_id)
-  queued   -> lifecycle.cancel_queued_job(public_id): terminal CANCELLED,
+  queued   -> discard the pending request: terminal CANCELLED,
               never reaches adapter/session/port, no processing object,
               no publication, no per-job release
   running  -> application.cancel_generation(mapped backend id) -- the
@@ -30,11 +30,9 @@ cancel(public_id)
 One id, stable through QUEUED -> RUNNING -> COMPLETED/FAILED/CANCELLED. The
 backend's internal id still exists but never needs to reach a client.
 
-Threading: one worker thread per submitted job, created at submission. The
-thread was always there -- previously it was the HTTP handler's own thread
-blocking inside submit; this moves the same wait behind an id the client can
-poll and cancel. Waiting jobs block inside `acquire` on the lifecycle's
-condition, exactly as before.
+Threading: one worker drains the ordered queue. Submitting, reordering,
+removing a request and going idle use the same gate. Only the admitted
+request reaches model reconciliation and the lifecycle lease.
 
 Import-safe, stdlib-only, and mutation is serialized behind one lock.
 """
@@ -42,6 +40,7 @@ Import-safe, stdlib-only, and mutation is serialized behind one lock.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import logging
 import threading
 from collections import deque
@@ -68,7 +67,7 @@ CANCELLED = "cancelled"
 TERMINAL_STATES = frozenset({COMPLETED, FAILED, CANCELLED})
 
 #: The jobs feed keeps more history than the small Recent view. Only finished
-#: workers count against the limit, even when the queue is reordered.
+#: jobs count against the limit, even when the queue is reordered.
 RECENT_TERMINAL_LIMIT = 12
 JOB_HISTORY_LIMIT = RESULT_HANDLES
 
@@ -247,20 +246,11 @@ class JobCoordinator:
         #: queue: the order shown to the owner and the order jobs actually run
         #: in are the same list, which rule 8 requires and the previous
         #: arrangement could not promise.
-        #:
-        #: Ordering used to be emergent. `submit` starts one worker thread per
-        #: job and each raced to `_lease_locked`, which appends to the
-        #: lifecycle's own deque -- so the lifecycle queue was in THREAD
-        #: ARRIVAL order while the page rendered `_order`, submission order.
-        #: Two jobs submitted a millisecond apart could run in either order
-        #: while the queue showed one of them.
-        #:
-        #: Worse, `application.submit_generation` reconciles the model BEFORE
-        #: taking the lease, so racing workers could interleave two
-        #: `ensure_loaded` calls -- which is the MODEL_ALREADY_LOADING failure
-        #: the runbook documents as "two rapid submissions from cold race the
-        #: load".
         self._pending: list[str] = []
+        # Raw requests can hold large inline images. Keep them off the public
+        # records and release them at pickup or immediately on cancellation.
+        self._requests: dict[str, Any] = {}
+        self._worker: threading.Thread | None = None
         #: The one job allowed past the gate. Exactly one GPU pipeline runs at
         #: a time, and that is now a stated invariant rather than a property
         #: emerging from whichever thread won a condition variable.
@@ -281,7 +271,7 @@ class JobCoordinator:
     # -- submission ----------------------------------------------------------
 
     def submit(self, request: Any) -> dict[str, Any]:
-        """Mint the public id, record QUEUED, and start the worker."""
+        """Enqueue a snapshot. The first submission starts the queue worker."""
 
         with self._lock:
             if self._closed:
@@ -328,6 +318,13 @@ class JobCoordinator:
                 # job still answers what it was asked to draw.
                 "prompt_expansion": _expansion_facts(request),
             }
+            # Starting under the gate makes the handoff to an idle queue
+            # atomic. If start fails, no unreachable job has been published.
+            if self._worker is None:
+                worker = threading.Thread(target=self._drain, daemon=True, name="studio-job-worker")
+                worker.start()
+                self._worker = worker
+            self._requests[public_id] = request
             self._jobs[public_id] = record
             self._order.append(public_id)
             self._pending.append(public_id)
@@ -344,11 +341,6 @@ class JobCoordinator:
             )
             self._log.queue("enqueued", job_id=public_id, depth=depth)
 
-        worker = threading.Thread(
-            target=self._run, args=(public_id, request), daemon=True,
-            name=f"studio-job-worker-{public_id}",
-        )
-        worker.start()
         return {
             "job_id": public_id,
             "state": QUEUED,
@@ -357,44 +349,37 @@ class JobCoordinator:
 
     # -- admission -------------------------------------------------------------
 
-    def _await_admission(self, public_id: str) -> bool:
-        """Block until this job is at the head and nothing else is running.
-
-        Returns False when the job must not run at all -- removed, cancelled,
-        or the coordinator closed while it waited. A job that returns False
-        here has never touched the lifecycle, never reconciled a model and
-        never allocated anything, which is exactly what "removed before start"
-        has to mean.
-        """
-
-        with self._gate:
-            while True:
-                record = self._jobs.get(public_id)
-                if record is None or record["state"] in TERMINAL_STATES:
-                    self._drop_pending(public_id)
-                    return False
-                if self._closed:
-                    self._drop_pending(public_id)
-                    record["state"] = CANCELLED
-                    return False
-                if (
-                    self._admitted is None
-                    and self._pending
-                    and self._pending[0] == public_id
-                ):
-                    self._pending.pop(0)
-                    self._admitted = public_id
-                    record["state"] = RUNNING
-                    if public_id not in self._live:
-                        self._log.queue(
-                            "starting", job_id=public_id, depth=len(self._pending)
-                        )
-                    return True
-                # Timed rather than indefinite: `close()` and `cancel()` both
-                # notify, but a lifecycle that finishes a job through a path
-                # this class does not observe would otherwise strand the
-                # queue. A one-second re-check costs nothing and cannot hang.
-                self._gate.wait(1.0)
+    def _drain(self) -> None:
+        while True:
+            with self._gate:
+                # Only a side task can hold admission while we wait here.
+                self._gate.wait_for(lambda: not self._pending or self._admitted is None)
+                if not self._pending:
+                    self._worker = None
+                    self._gate.notify_all()
+                    return
+                public_id = self._pending.pop(0)
+                request = self._requests.pop(public_id)
+                self._admitted = public_id
+                self._jobs[public_id]["state"] = RUNNING
+                depth = len(self._pending)
+                live = public_id in self._live
+            try:
+                if not live:
+                    self._log.queue("starting", job_id=public_id, depth=depth)
+                # Preserve the fresh per-job context of separate threads.
+                contextvars.Context().run(self._run_admitted, public_id, request)
+            except BaseException as exc:  # even a reporting error must not strand later jobs
+                with self._gate:
+                    record = self._jobs.get(public_id)
+                    if record is not None and record["state"] not in TERMINAL_STATES:
+                        record.update(state=FAILED, error=_failure_record(exc))
+                logging.getLogger(__name__).warning("Queue worker error (%s)", type(exc).__name__)
+            finally:
+                del request
+                with self._gate:
+                    self._finish_admission(public_id)
+                    self._retire_locked(public_id)
 
     @contextlib.contextmanager
     def gpu_side_task(self, label: str) -> Iterator[None]:
@@ -402,7 +387,7 @@ class JobCoordinator:
 
         A ControlNet preview loads its preprocessor's model onto the card. It
         takes the same slot a job takes at admission, so no job can start
-        underneath it; a job submitted meanwhile waits at `_await_admission`
+        underneath it; a job submitted meanwhile waits at the gate
         as it would behind another job. Refused rather than waited on when a
         job is running or queued: the owner's queued work comes first. The
         token is never a job id, and every reader of `_admitted` checks
@@ -411,6 +396,8 @@ class JobCoordinator:
 
         token = f"side-task:{label}"
         with self._gate:
+            if self._closed:
+                raise _error("COORDINATOR_CLOSED", "Studio is shutting down.", "job_id")
             if self._admitted is not None or self._pending:
                 raise _error("GPU_BUSY",
                              "Studio is generating. Try again when it finishes.")
@@ -433,36 +420,26 @@ class JobCoordinator:
                         if (snapshot.get("model_loaded") and not snapshot.get("active_job")
                                 and not snapshot.get("queued_jobs")):
                             self._lifecycle.unload()
-                except Exception as exc:
-                    # The result is already final. A preference or unload
-                    # error must never lose it or strand the next submission.
+                except BaseException as exc:  # noqa: BLE001 - worker boundary
+                    # The result is final. Even a hook that exits its thread
+                    # must let the single worker drain or unregister itself.
                     logging.getLogger(__name__).warning(
                         "Could not unload after queue completion (%s)", type(exc).__name__)
                 finally:
                     self._admitted = None
             self._gate.notify_all()
 
-    def _drop_pending(self, public_id: str) -> None:
-        """Remove a job from the pending order. The caller holds the lock."""
+    def _retire_locked(self, public_id: str) -> None:
+        # Live has its own reader that forgets a frame after delivery.
+        if public_id in self._jobs and public_id not in self._live:
+            self._retired.append(public_id)
+            if len(self._retired) > JOB_HISTORY_LIMIT:
+                self.forget(self._retired.popleft())
 
-        if public_id in self._pending:
-            self._pending.remove(public_id)
-
-    def _run(self, public_id: str, request: Any) -> None:
-        admitted = self._await_admission(public_id)
-        try:
-            if admitted:
-                self._run_admitted(public_id, request)
-        finally:
-            with self._gate:
-                if admitted:
-                    self._finish_admission(public_id)
-                # Removed jobs also leave through here. Live has its own
-                # single reader which forgets the frame once it has the bytes.
-                if public_id in self._jobs and public_id not in self._live:
-                    self._retired.append(public_id)
-                    if len(self._retired) > JOB_HISTORY_LIMIT:
-                        self.forget(self._retired.popleft())
+    def _discard_waiting_locked(self, public_id: str) -> None:
+        self._requests.pop(public_id)
+        self._jobs[public_id].update(state=CANCELLED, cancel_requested=True)
+        self._retire_locked(public_id)
 
     def _run_admitted(self, public_id: str, request: Any) -> None:
         try:
@@ -569,10 +546,8 @@ class JobCoordinator:
     def _presented(self, record: dict[str, Any]) -> dict[str, Any]:
         """A record as a client sees it.
 
-        RUNNING is derived by observation: the blocking submit only returns at
-        terminal, so the record itself stays QUEUED while the worker waits AND
-        while it generates. The lifecycle knows the difference -- its active
-        job token IS this public id once the lease is granted.
+        The queue worker sets RUNNING at admission. A host that promotes
+        a job independently can also publish it through the lifecycle.
         """
 
         presented = dict(record)
@@ -590,6 +565,13 @@ class JobCoordinator:
         )
         return presented
 
+    def _backend_id_locked(self, record: dict[str, Any]) -> str | None:
+        """Resolve the backend id before the next job can take admission."""
+        backend_id = record.get("backend_job_id")
+        if not backend_id and record["job_id"] == self._admitted:
+            return self._in_flight_backend_id()
+        return backend_id
+
     def describe(self, public_id: str) -> dict[str, Any]:
         """The public record, merged with live backend progress when mapped."""
 
@@ -598,27 +580,8 @@ class JobCoordinator:
             if record is None:
                 raise _error(JOB_NOT_FOUND, "That job is not known.", "job_id")
             merged = self._presented(record)
-        # The in-flight id belongs to whatever is RUNNING, so only the running
-        # job may borrow it. Unconditionally, a queued job -- or any finished
-        # one whose own backend id was never mapped -- was answered with the
-        # active job's progress under its own id, which with a queue means
-        # `/api/jobs/<id>` showing you a different job's steps.
-        #
-        # Safe because admission is serial: exactly one job is admitted at a
-        # time, so "the in-flight job" and "the admitted job" are the same job
-        # by construction rather than by luck.
-        backend_id = merged.get("backend_job_id")
-        if backend_id is None and merged["job_id"] == self._admitted:
-            backend_id = self._in_flight_backend_id()
-            # REPORT it, having resolved it. This was used to poll and then
-            # dropped, so the record said `backend_job_id: null` for the whole
-            # time a job was running and only named it at terminal -- while
-            # this method was already using the id it declined to mention.
-            #
-            # Live Preview is what needed it. Frames are held by the backend
-            # adapter under the id IT minted, so a reader with only the public
-            # id gets no frame and no error. The decode was working and
-            # producing frames the socket could not ask for.
+            # Live Preview and progress must refer to the same job.
+            backend_id = self._backend_id_locked(record)
             merged["backend_job_id"] = backend_id
         if backend_id and merged["state"] in (RUNNING, COMPLETED, FAILED):
             try:
@@ -791,12 +754,19 @@ class JobCoordinator:
                     "job_id",
                 )
             self._pending.remove(public_id)
-            record["state"] = CANCELLED
-            record["cancel_requested"] = True
+            self._discard_waiting_locked(public_id)
             self._gate.notify_all()
             depth = len(self._pending)
         self._log.queue("removed_before_start", job_id=public_id, depth=depth)
         return {"job_id": public_id, "state": CANCELLED, "removed_before_start": True}
+
+    def _clear_waiting_locked(self) -> list[str]:
+        removed = list(self._pending)
+        for job_id in removed:
+            self._discard_waiting_locked(job_id)
+        self._pending.clear()
+        self._gate.notify_all()
+        return removed
 
     def clear_queued(self) -> dict[str, Any]:
         """Remove every waiting job. The running one is left alone.
@@ -806,14 +776,7 @@ class JobCoordinator:
         """
 
         with self._gate:
-            removed = list(self._pending)
-            for job_id in removed:
-                record = self._jobs.get(job_id)
-                if record is not None and record["state"] not in TERMINAL_STATES:
-                    record["state"] = CANCELLED
-                    record["cancel_requested"] = True
-            self._pending.clear()
-            self._gate.notify_all()
+            removed = self._clear_waiting_locked()
         if removed:
             self._log.queue("cleared", depth=0)
         return {"removed": removed, "count": len(removed), "cancelled_running": False}
@@ -826,27 +789,25 @@ class JobCoordinator:
         of an image that was nearly finished.
         """
 
-        cleared = self.clear_queued()
-        with self._lock:
-            running = self._admitted
-            if running is None:
-                for job_id in self._order:
-                    if self._presented(self._jobs[job_id])["state"] == RUNNING:
-                        running = job_id
-                        break
+        # Capture the entire target set under one lock. Work submitted
+        # after this point belongs to the next queue.
+        with self._gate:
+            removed = self._clear_waiting_locked()
+            running = self.running_job_id()
+        if removed:
+            self._log.queue("cleared", depth=0)
         cancelled_running = False
         if running is not None:
             try:
-                self.cancel(running)
-                cancelled_running = True
+                cancelled_running = self.cancel(running)["cancelled"]
             except StudioError:
                 # Already terminal, or in the promotion window. The queue is
                 # still cleared, which is most of what was asked for, and the
                 # answer says truthfully that the running job was not stopped.
                 cancelled_running = False
         return {
-            "removed": cleared["removed"],
-            "count": cleared["count"],
+            "removed": removed,
+            "count": len(removed),
             "cancelled_running": cancelled_running,
             "running_job_id": running,
         }
@@ -906,10 +867,9 @@ class JobCoordinator:
 
         with self._lock:
             record = self._jobs.get(public_id)
-            if record is None or record["state"] in TERMINAL_STATES:
+            if record is None or record["state"] != RUNNING:
                 return False
-            backend_id = record.get("backend_job_id")
-        backend_id = backend_id or self._in_flight_backend_id()
+            backend_id = self._backend_id_locked(record)
         skip = getattr(self._application, "skip_generation", None)
         return bool(backend_id and callable(skip) and skip(backend_id))
 
@@ -934,14 +894,12 @@ class JobCoordinator:
                     "cancelled": False,
                 }
             record["cancel_requested"] = True
-            backend_id = record.get("backend_job_id")
             # Waiting at the admission gate: this is the whole cancellation.
             # The job has not reconciled a model, taken a lease, or reached
-            # the adapter, session or port. Its worker wakes, sees a terminal
-            # record, and returns without running anything.
+            # the adapter, session or port.
             if public_id in self._pending:
                 self._pending.remove(public_id)
-                record["state"] = CANCELLED
+                self._discard_waiting_locked(public_id)
                 self._gate.notify_all()
                 return {
                     "job_id": public_id,
@@ -955,25 +913,18 @@ class JobCoordinator:
         # cancellation, for the same reason.
         if self._lifecycle.cancel_queued_job(public_id):
             with self._lock:
-                record = self._jobs[public_id]
                 record["state"] = CANCELLED
             return {"job_id": public_id, "state": CANCELLED,
                     "cancelled_while_queued": True,
                     "cancelled": True}
 
-        # Running. `record["backend_job_id"]` is only written AFTER the
-        # blocking submit returns -- which is at terminal -- so for the entire
-        # duration of every job it is None, and this branch fell through to
-        # the refusal below. The only thing that would have filled it earlier
-        # is `mark_running`, which was written, exported, and has never had a
-        # caller. Cancelling a running job was therefore unreachable through
-        # the one verb a client has, which is why P0.7's two cancellation legs
-        # could not be closed.
-        #
-        # `_in_flight_backend_id` already reads the id the session publishes
-        # mid-flight; it was added for `describe()`'s progress merge and is
-        # the same answer this needs.
-        backend_id = backend_id or self._in_flight_backend_id()
+        # The lifecycle check can outlive the job. Its successor must
+        # never inherit a cancellation intended for this public id.
+        with self._lock:
+            if record["state"] in TERMINAL_STATES:
+                return {"job_id": public_id, "state": record["state"],
+                        "already_terminal": True, "cancelled": False}
+            backend_id = self._backend_id_locked(record)
         # MH1. A model-handoff job is two backend jobs under one lease. The
         # flag stops it going on to its next half; between the halves, while
         # the model switches, it is the whole cancellation.
@@ -981,7 +932,6 @@ class JobCoordinator:
         handed_off = bool(handoff(public_id)) if callable(handoff) else False
         if not backend_id and handed_off:
             with self._lock:
-                record = self._jobs[public_id]
                 if record["state"] not in TERMINAL_STATES:
                     record["state"] = CANCELLED
             return {"job_id": public_id, "state": CANCELLED,
@@ -990,7 +940,12 @@ class JobCoordinator:
         if backend_id:
             result = self._application.cancel_generation(backend_id)
             with self._lock:
-                record = self._jobs[public_id]
+                # A finished picture can be available before the worker has
+                # recorded its final state. Let the worker publish it.
+                if not handed_off and getattr(result, "cancelled", None) is False:
+                    return {"job_id": public_id, "state": record["state"],
+                            "cancelled": False, "cancelled_while_queued": False,
+                            "message": getattr(result, "message", "")}
                 if record["state"] not in TERMINAL_STATES:
                     record["state"] = CANCELLED
             return {"job_id": public_id, "state": CANCELLED,
@@ -1010,10 +965,7 @@ class JobCoordinator:
     def close(self) -> None:
         with self._gate:
             self._closed = True
-            # Wake every worker parked at the gate. Without this they sit on
-            # the one-second re-check until shutdown outruns them, and a
-            # closing Studio would look like a hung queue.
-            self._gate.notify_all()
+            self.clear_queued()
 
 
 __all__ = (

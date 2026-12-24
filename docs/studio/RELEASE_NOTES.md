@@ -3,6 +3,20 @@
 Studio's version is shown in Settings > About. Run `git rev-parse HEAD` for the
 exact installed revision. Studio runs on Windows with an NVIDIA GPU.
 
+## 1.0.8 — Generation queue fixes — 2026-12-23
+
+Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
+then close Studio and start it again.
+
+- Studio now uses one worker for the entire generation queue. Adding a job
+  no longer starts a separate waiting thread.
+- Fixed a timing issue where a job could finish while Studio was processing
+  Interrupt or Skip, causing the next job to stop instead. A finished
+  picture stays available if the cancellation arrives too late.
+- Removing a waiting job releases its inputs immediately. Closing Studio
+  clears waiting jobs before the model shuts down.
+- The queue can restart if a cleanup hook exits unexpectedly.
+
 ## 1.0.7 — Free video memory after the last job — 2026-12-23
 
 Update from Settings > About > Check for Updates, or with `git pull --ff-only`,
